@@ -24,6 +24,7 @@ import argparse
 import os
 import sys
 import time
+import ctypes
 import traceback
 from datetime import datetime
 
@@ -40,6 +41,20 @@ def _app_dir() -> str:
 
 LOG_PATH = os.path.join(_app_dir(), "speaker_to_mic.log")
 MUTEX_NAME = "Local\\SpeakerToMic_SingleInstance_v2"
+
+
+def _boost_audio_timing() -> None:
+    """把系统定时器精度提到 1ms，并提升当前线程优先级，减少调度抖动导致的断续。"""
+    try:
+        ctypes.windll.winmm.timeBeginPeriod(1)
+    except Exception:
+        pass
+    try:
+        # THREAD_PRIORITY_TIME_CRITICAL = 15
+        ctypes.windll.kernel32.SetThreadPriority(
+            ctypes.windll.kernel32.GetCurrentThread(), 15)
+    except Exception:
+        pass
 
 
 def log(msg: str) -> None:
@@ -148,7 +163,7 @@ def forward_once(args) -> None:
 
     stream = pya.open(
         format=pyaudio.paInt16, channels=ch, rate=sr, input=True,
-        input_device_index=lb_idx, frames_per_buffer=1024,
+        input_device_index=lb_idx, frames_per_buffer=4096,
     )
 
     import threading
@@ -156,10 +171,17 @@ def forward_once(args) -> None:
     stop = threading.Event()
     CHUNK = 1024
     bufq = deque(maxlen=24)  # 缓冲上限约 500ms，按帧取用，不再整块丢弃
-    state = {"last_rx": time.time(), "cb": 0, "fs": 0, "under": 0, "maxq": 0}
+    state = {"last_rx": time.time(), "cb": 0, "fs": 0, "under": 0, "maxq": 0, "err": None}
 
     def out_cb(outdata, frames, ti, status):
         # 由声卡时钟回调供数；按帧精确供给，欠载才补零（避免整块丢弃造成断续）
+        try:
+            _out_fill(outdata, frames)
+        except Exception:
+            state["err"] = traceback.format_exc()
+            outdata.fill(0)
+
+    def _out_fill(outdata, frames):
         st = state
         st["cb"] += 1
         st["fs"] += frames
@@ -185,9 +207,9 @@ def forward_once(args) -> None:
             st["under"] += 1
         q = sum(len(x) for x in bufq)
         st["maxq"] = max(st["maxq"], q)
-        if q > 14 * CHUNK:
-            # 积压过多：只丢最旧的少量帧（平滑削峰，保留连续性），稳定保持约 250ms 缓冲
-            drop = q - 12 * CHUNK
+        if q > TARGET_Q + 6 * CHUNK:
+            # 积压过多：只丢最旧的少量帧（平滑削峰，保留连续性）
+            drop = q - (TARGET_Q + 4 * CHUNK)
             while drop > 0 and bufq:
                 b = bufq[0]
                 if len(b) <= drop:
@@ -200,35 +222,47 @@ def forward_once(args) -> None:
     out = sd.OutputStream(device=cable_idx, samplerate=sr, channels=2,
                           dtype="float32", blocksize=512, callback=out_cb)
 
+    def _stretch(frames, n_out):
+        # 线性插值重采样：吸收采集端与虚拟声卡之间的时钟漂移（避免周期性丢块/顿卡）
+        if n_out == len(frames) or n_out <= 1:
+            return frames
+        idx = np.linspace(0, len(frames) - 1, n_out)
+        i0 = np.floor(idx).astype(np.int32)
+        i1 = np.minimum(i0 + 1, len(frames) - 1)
+        w = (idx - i0).reshape(-1, 1).astype(np.float32)
+        return frames[i0] * (1.0 - w) + frames[i1] * w
+
+    TARGET_Q = 12 * CHUNK   # 目标水位约 256ms，抗抖动余量更大
     def reader():
-        # 用 available 轮询，避免 read 在静音期长期阻塞（阻塞会导致流"卡死"）
+        _boost_audio_timing()
+        # 阻塞读：采集端缓冲 4096 帧(~85ms)，比轮询更不易溢出丢帧
         while not stop.is_set():
             try:
-                avail = stream.get_read_available()
+                raw = stream.read(CHUNK, exception_on_overflow=False)
+                frames = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                if ch == 2:
+                    frames = frames.reshape(-1, 2)
+                else:
+                    frames = np.repeat(frames.reshape(-1, 1), 2, axis=1)
+                frames = frames * args.gain
+                # 水位调节：积压高于目标就轻度压缩，低于目标就轻度拉伸（幅度上限 ±1.5%，音高变化不可闻）
+                q = sum(len(x) for x in bufq)
+                ratio = 1.0 - (q - TARGET_Q) / float(TARGET_Q) * 0.4
+                ratio = max(0.985, min(1.015, ratio))
+                n_out = int(round(CHUNK * ratio))
+                bufq.append(_stretch(frames, n_out) if n_out != CHUNK else frames)
+                state["last_rx"] = time.time()
             except Exception:
-                avail = 0
-            if avail <= 0:
-                time.sleep(0.008)
-                continue
-            try:
-                raw = stream.read(min(avail, 2048), exception_on_overflow=False)
-            except Exception:
+                # 任何异常都不让采集线程死掉：记录原因后继续
+                state["err"] = traceback.format_exc()
                 time.sleep(0.02)
-                continue
-            state["last_rx"] = time.time()
-            frames = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-            if ch == 2:
-                frames = frames.reshape(-1, 2)
-            else:
-                frames = np.repeat(frames.reshape(-1, 1), 2, axis=1)
-            bufq.append(frames * args.gain)
 
     tr = threading.Thread(target=reader, daemon=True)
     tr.start()
 
     # 预填充：等缓冲攒到约 170ms 再起播，避免输出端一开始就欠载（断续）
     t_w = time.time()
-    while sum(len(x) for x in bufq) < 8 * CHUNK and time.time() - t_w < 2.0:
+    while sum(len(x) for x in bufq) < 10 * CHUNK and time.time() - t_w < 2.0:
         time.sleep(0.02)
     out.start()
 
@@ -272,6 +306,9 @@ def forward_once(args) -> None:
                 st = state
                 log("转发统计: 回调%d次 平均块%.0f帧 欠载%d次 峰值积压%.0f帧"
                     % (st["cb"], st["fs"] / max(st["cb"], 1), st["under"], st["maxq"]))
+                if st["err"]:
+                    log("采集/回调异常(已自动恢复):\n" + st["err"])
+                    st["err"] = None
                 st["cb"] = st["fs"] = st["under"] = st["maxq"] = 0
             time.sleep(0.5)
     finally:
