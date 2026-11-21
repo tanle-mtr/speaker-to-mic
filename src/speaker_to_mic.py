@@ -4,7 +4,14 @@
 speaker_to_mic.py —— 把系统默认扬声器正在播放的声音，经 VB-Cable 转发为一个
 虚拟麦克风输入（其他软件在麦克风列表里选 "CABLE Output" 即可听到系统声）。
 
-无界面、后台常驻、异常自动重连。一般无需任何参数，全部自动匹配。
+无界面、后台常驻、异常自动重连、单实例运行。一般无需任何参数，全部自动匹配。
+
+设计要点（针对实际踩坑）：
+  * 不依赖设备索引：Windows 音频设备枚举顺序会随驱动/设备变动，旧索引会指到
+    别的设备，导致"进程活着但在静默转发"。这里按【默认输出设备名】匹配回环。
+  * 每 30 秒校验默认输出是否变化，变化立即重建流。
+  * 单实例：Windows 命名互斥，避免计划任务与手动启动同时运行造成双重写入（断续失真）。
+  * 写端 blocksize 与采集块对齐，减少长期运行时的缓冲堆积。
 
 可选参数：
     --gain 1.0          音量增益(默认1.0)
@@ -14,24 +21,25 @@ speaker_to_mic.py —— 把系统默认扬声器正在播放的声音，经 VB-
 依赖：pyaudiowpatch, sounddevice, numpy
 """
 import argparse
+import os
 import sys
 import time
 import traceback
-import os
 from datetime import datetime
 
 import numpy as np
 import sounddevice as sd
 import pyaudiowpatch as pyaudio
 
+
 def _app_dir() -> str:
-    # 打包成 exe 后写到 exe 所在目录；源码运行时写到脚本所在目录
     if getattr(sys, "frozen", False):
         return os.path.dirname(sys.executable)
     return os.path.dirname(os.path.abspath(__file__))
 
 
 LOG_PATH = os.path.join(_app_dir(), "speaker_to_mic.log")
+MUTEX_NAME = "Local\\SpeakerToMic_SingleInstance_v2"
 
 
 def log(msg: str) -> None:
@@ -41,6 +49,30 @@ def log(msg: str) -> None:
             f.write(line + "\n")
     except Exception:
         pass
+
+
+def acquire_single_instance():
+    """命名互斥保证只有一个实例；已有实例时返回 None。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+        h = kernel32.CreateMutexW(None, False, MUTEX_NAME)
+        err = ctypes.get_last_error()
+        if err == 183:  # ERROR_ALREADY_EXISTS
+            return None
+        return h
+    except Exception:
+        return True
+
+
+def default_output_name():
+    try:
+        return sd.query_devices(kind="output")["name"]
+    except Exception:
+        return None
 
 
 def _hostapi_name(idx: int) -> str:
@@ -62,23 +94,48 @@ def find_cable_render(keyword: str = "VB-Audio"):
 
 
 def pick_loopback(pya: pyaudio.PyAudio, source):
-    """返回 (loopback_device_index, rate, channels)。source 为空则跟随默认输出。"""
-    if not source:
+    """返回 (index, rate, channels, name)。优先按设备名匹配，索引仅兜底。"""
+    if source:
+        for i in range(pya.get_device_count()):
+            d = pya.get_device_info_by_index(i)
+            if d.get("isLoopbackDevice") and source.lower() in d["name"].lower():
+                return i, int(d["defaultSampleRate"]), d["maxInputChannels"], d["name"]
+        return None, None, None, None
+
+    # 1) 按系统默认输出设备名，找同名回环（名字稳定，不受枚举顺序影响）
+    want = default_output_name()
+    if want:
+        best = None
+        for i in range(pya.get_device_count()):
+            d = pya.get_device_info_by_index(i)
+            if not d.get("isLoopbackDevice"):
+                continue
+            if int(d["maxInputChannels"]) <= 0:
+                continue
+            n = d["name"]
+            base = n.replace(" [Loopback]", "")
+            if base == want:
+                best = d
+                break
+            if best is None and want.lower() in n.lower():
+                best = d
+        if best is not None:
+            return (best["index"], int(best["defaultSampleRate"]),
+                    int(best["maxInputChannels"]), best["name"])
+
+    # 2) 交给库的默认回环
+    try:
         lb = pya.get_default_wasapi_loopback()
         if lb:
-            return lb["index"], int(lb["defaultSampleRate"]), lb["maxInputChannels"]
-    for i in range(pya.get_device_count()):
-        d = pya.get_device_info_by_index(i)
-        if not d.get("isLoopbackDevice"):
-            continue
-        if source.lower() in d["name"].lower():
-            return i, int(d["defaultSampleRate"]), d["maxInputChannels"]
-    return None, None, None
+            return lb["index"], int(lb["defaultSampleRate"]), lb["maxInputChannels"], lb["name"]
+    except Exception:
+        pass
+    return None, None, None, None
 
 
 def forward_once(args) -> None:
     pya = pyaudio.PyAudio()
-    lb_idx, sr, ch = pick_loopback(pya, args.source)
+    lb_idx, sr, ch, lb_name = pick_loopback(pya, args.source)
     if lb_idx is None:
         raise RuntimeError("找不到可采集的播放设备回环: %s" % args.source)
 
@@ -86,48 +143,140 @@ def forward_once(args) -> None:
     if cable_idx is None:
         raise RuntimeError("未检测到虚拟声卡写入端，请先安装 VB-Cable")
 
-    log("采集 loopback#%d @%dHz/%dch -> 虚拟声卡 #%d %s" % (lb_idx, sr, ch, cable_idx, cable_name))
-
-    try:
-        lb_name = pya.get_device_info_by_index(lb_idx)["name"]
-    except Exception:
-        lb_name = "?"
+    log("采集 loopback#%d %s @%dHz/%dch -> 虚拟声卡 #%d %s"
+        % (lb_idx, lb_name, sr, ch, cable_idx, cable_name))
 
     stream = pya.open(
-        format=pyaudio.paInt16,
-        channels=ch,
-        rate=sr,
-        input=True,
-        input_device_index=lb_idx,
+        format=pyaudio.paInt16, channels=ch, rate=sr, input=True,
+        input_device_index=lb_idx, frames_per_buffer=1024,
     )
-    out = sd.OutputStream(
-        device=cable_idx, samplerate=sr, channels=2, dtype="float32", blocksize=0
-    )
-    out.start()
-    last_check = time.time()
-    try:
-        while True:
-            now = time.time()
-            if now - last_check >= 30:
-                last_check = now
-                # 默认输出可能被切换/设备重枚举，旧 loopback 句柄会静音，
-                # 检测到漂移即抛异常触发重连
-                try:
-                    cur = pya.get_default_wasapi_loopback()
-                    cur_key = (cur["index"], cur["name"]) if cur else None
-                except Exception:
-                    cur_key = None
-                if cur_key != (lb_idx, lb_name):
-                    log("默认输出已变化 %s -> %s，重建流" % (lb_name, cur_key))
-                    raise RuntimeError("loopback drift: 默认输出切换")
-            raw = stream.read(1024, exception_on_overflow=False)
+
+    import threading
+    from collections import deque
+    stop = threading.Event()
+    CHUNK = 1024
+    bufq = deque(maxlen=24)  # 缓冲上限约 500ms，按帧取用，不再整块丢弃
+    state = {"last_rx": time.time(), "cb": 0, "fs": 0, "under": 0, "maxq": 0}
+
+    def out_cb(outdata, frames, ti, status):
+        # 由声卡时钟回调供数；按帧精确供给，欠载才补零（避免整块丢弃造成断续）
+        st = state
+        st["cb"] += 1
+        st["fs"] += frames
+        need = frames
+        got = []
+        total = 0
+        while total < need and bufq:
+            b = bufq[0]
+            take = need - total
+            if len(b) <= take:
+                got.append(b)
+                total += len(b)
+                bufq.popleft()
+            else:
+                got.append(b[:take])
+                bufq[0] = b[take:]
+                total += take
+        if total:
+            out = np.concatenate(got) if len(got) > 1 else got[0]
+            outdata[:total] = out
+        if total < need:
+            outdata[total:].fill(0)
+            st["under"] += 1
+        q = sum(len(x) for x in bufq)
+        st["maxq"] = max(st["maxq"], q)
+        if q > 14 * CHUNK:
+            # 积压过多：只丢最旧的少量帧（平滑削峰，保留连续性），稳定保持约 250ms 缓冲
+            drop = q - 12 * CHUNK
+            while drop > 0 and bufq:
+                b = bufq[0]
+                if len(b) <= drop:
+                    drop -= len(b)
+                    bufq.popleft()
+                else:
+                    bufq[0] = b[drop:]
+                    drop = 0
+
+    out = sd.OutputStream(device=cable_idx, samplerate=sr, channels=2,
+                          dtype="float32", blocksize=512, callback=out_cb)
+
+    def reader():
+        # 用 available 轮询，避免 read 在静音期长期阻塞（阻塞会导致流"卡死"）
+        while not stop.is_set():
+            try:
+                avail = stream.get_read_available()
+            except Exception:
+                avail = 0
+            if avail <= 0:
+                time.sleep(0.008)
+                continue
+            try:
+                raw = stream.read(min(avail, 2048), exception_on_overflow=False)
+            except Exception:
+                time.sleep(0.02)
+                continue
+            state["last_rx"] = time.time()
             frames = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
             if ch == 2:
                 frames = frames.reshape(-1, 2)
             else:
                 frames = np.repeat(frames.reshape(-1, 1), 2, axis=1)
-            out.write(frames * args.gain)
+            bufq.append(frames * args.gain)
+
+    tr = threading.Thread(target=reader, daemon=True)
+    tr.start()
+
+    # 预填充：等缓冲攒到约 170ms 再起播，避免输出端一开始就欠载（断续）
+    t_w = time.time()
+    while sum(len(x) for x in bufq) < 8 * CHUNK and time.time() - t_w < 2.0:
+        time.sleep(0.02)
+    out.start()
+
+    silent_n = 0
+    last_check = time.time()
+    last_stat = time.time()
+    cur_out = default_output_name()
+    try:
+        while True:
+            now = time.time()
+            if now - last_check >= 30:
+                last_check = now
+                cur = default_output_name()
+                if cur != cur_out:
+                    log("默认输出已变化 %s -> %s，重建流" % (cur_out, cur))
+                    raise RuntimeError("loopback drift: 默认输出切换")
+                try:
+                    lb2 = pick_loopback(pya, None)
+                    if lb2[3] and lb2[3] != lb_name:
+                        log("回环设备变化 %s -> %s，重建流" % (lb_name, lb2[3]))
+                        raise RuntimeError("loopback drift: 回环设备变化")
+                except RuntimeError:
+                    raise
+                except Exception:
+                    pass
+            if not tr.is_alive():
+                raise RuntimeError("采集线程已退出，重连")
+            # WASAPI loopback 在长时间静音后可能停止推送。超过阈值收不到数据就重启采集流。
+            if args.silence_restart > 0 and now - state["last_rx"] > args.silence_restart:
+                try:
+                    stream.stop_stream()
+                    stream.start()
+                except Exception:
+                    raise RuntimeError("采集流重启失败")
+                state["last_rx"] = time.time()
+                silent_n += 1
+                if silent_n % 30 == 1:
+                    log("静音期已重启采集流 %d 次（正常保护机制）" % silent_n)
+            if now - last_stat >= 30:
+                last_stat = now
+                st = state
+                log("转发统计: 回调%d次 平均块%.0f帧 欠载%d次 峰值积压%.0f帧"
+                    % (st["cb"], st["fs"] / max(st["cb"], 1), st["under"], st["maxq"]))
+                st["cb"] = st["fs"] = st["under"] = st["maxq"] = 0
+            time.sleep(0.5)
     finally:
+        stop.set()
+        time.sleep(0.2)
         try:
             stream.stop_stream(); stream.close()
         except Exception:
@@ -147,15 +296,22 @@ def main() -> None:
     ap.add_argument("--gain", type=float, default=1.0)
     ap.add_argument("--source", default=None)
     ap.add_argument("--cable", default="VB-Audio")
+    ap.add_argument("--silence-restart", type=float, default=0.0,
+                    help="静音超过该秒数重启采集流（0=关闭，实测静默后 loopback 可自然恢复）")
     args = ap.parse_args()
+
+    h = acquire_single_instance()
+    if h is None:
+        log("已有实例在运行，本实例退出")
+        return
 
     log("=== speaker_to_mic 启动 ===")
     while True:
         try:
             forward_once(args)
         except Exception:
-            log("会话异常，3秒后重连:\n" + traceback.format_exc())
-            time.sleep(3)
+            log("会话异常，1秒后重连:\n" + traceback.format_exc())
+            time.sleep(1)
 
 
 if __name__ == "__main__":
