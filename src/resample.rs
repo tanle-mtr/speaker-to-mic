@@ -44,7 +44,7 @@ mod tests {
         assert_eq!(stretched.len(), 7);
         assert!((stretched[0] - src[0]).abs() < 1e-6);
         assert!((stretched[6] - src[3]).abs() < 1e-6);
-        assert!((stretched[3] - 0.5).abs() < 0.2);
+        assert!((stretched[3] - 0.75).abs() < 1e-5);
 
         let compressed = linear_resample(&src, 3);
         assert_eq!(compressed.len(), 3);
