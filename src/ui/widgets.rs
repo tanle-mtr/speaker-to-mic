@@ -1,5 +1,41 @@
 use super::theme::Palette;
-use eframe::egui::{self, Color32, CornerRadius, Id, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Shape, Stroke, Vec2};
+
+/// Convert an f32 corner radius to the u8-backed M3 corner token.
+pub fn corner(r: f32) -> CornerRadius {
+    CornerRadius::from(r.max(0.0))
+}
+
+pub fn corners(nw: f32, ne: f32, sw: f32, se: f32) -> CornerRadius {
+    CornerRadius {
+        nw: corner(nw).nw,
+        ne: corner(ne).ne,
+        sw: corner(sw).sw,
+        se: corner(se).se,
+    }
+}
+
+pub fn paint_round_rect(
+    painter: &egui::Painter,
+    rect: Rect,
+    rounding: CornerRadius,
+    fill: Color32,
+    stroke: Stroke,
+) {
+    painter.rect(rect, rounding, fill, stroke, egui::StrokeKind::Middle);
+}
+
+pub fn paint_arc(painter: &egui::Painter, rect: Rect, a0: f32, a1: f32, stroke: Stroke) {
+    let r = rect.width().min(rect.height()) / 2.0;
+    let c = rect.center();
+    let steps = ((a1 - a0).abs() / 0.15).max(8.0) as usize;
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let a = a0 + (a1 - a0) * (i as f32 / steps as f32);
+        pts.push(Pos2::new(c.x + a.cos() * r, c.y + a.sin() * r));
+    }
+    painter.add(Shape::line(pts, stroke));
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
@@ -50,8 +86,9 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32
         Icon::Document => {
             painter.add(Shape::rect_stroke(
                 Rect::from_center_size(Pos2::new(cx, cy), Vec2::splat(s * 0.58)),
-                Rounding::same(s * 0.07),
+                corner(s * 0.07),
                 stroke,
+                egui::StrokeKind::Middle,
             ));
             for y in [-0.10, 0.04, 0.18] {
                 line(painter, (-0.18, y), (0.18, y));
@@ -75,7 +112,7 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32
             line(painter, (-0.30, 0.0), (-0.10, 0.20));
         }
         Icon::Refresh => {
-            painter.arc(
+            paint_arc(painter, 
                 Rect::from_center_size(Pos2::new(cx, cy), Vec2::splat(s * 0.62)),
                 std::f32::consts::FRAC_PI_3,
                 std::f32::consts::TAU - std::f32::consts::FRAC_PI_4,
@@ -100,8 +137,9 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32
                     Pos2::new(cx - 0.20 * s, cy - 0.12 * s),
                     Pos2::new(cx + 0.20 * s, cy + 0.26 * s),
                 ),
-                Rounding::same(s * 0.04),
+                corner(s * 0.04),
                 stroke,
+                egui::StrokeKind::Middle,
             ));
             line(painter, (-0.08, -0.20), (0.08, -0.20));
         }
@@ -111,7 +149,7 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32
             line(painter, (0.0, -0.02), (0.0, 0.18));
         }
         Icon::Power => {
-            painter.arc(
+            paint_arc(painter, 
                 Rect::from_center_size(Pos2::new(cx, cy + 0.03 * s), Vec2::splat(s * 0.56)),
                 -std::f32::consts::FRAC_PI_3,
                 std::f32::consts::PI + std::f32::consts::FRAC_PI_3,
@@ -128,18 +166,20 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32
             for (x, y) in [(-0.16, -0.16), (0.16, -0.16), (-0.16, 0.16), (0.16, 0.16)] {
                 painter.add(Shape::rect_stroke(
                     Rect::from_center_size(Pos2::new(cx + x * s, cy + y * s), Vec2::splat(s * 0.22)),
-                    Rounding::same(s * 0.04),
+                    corner(s * 0.04),
                     stroke,
+                    egui::StrokeKind::Middle,
                 ));
             }
         }
         Icon::Mic => {
             painter.add(Shape::rect_stroke(
                 Rect::from_center_size(Pos2::new(cx, cy - 0.12 * s), Vec2::new(s * 0.24, s * 0.38)),
-                Rounding::same(s * 0.12),
+                corner(s * 0.12),
                 stroke,
+                egui::StrokeKind::Middle,
             ));
-            painter.arc(
+            paint_arc(painter, 
                 Rect::from_center_size(Pos2::new(cx, cy - 0.02 * s), Vec2::splat(s * 0.52)),
                 std::f32::consts::FRAC_PI_4,
                 std::f32::consts::PI - std::f32::consts::FRAC_PI_4,
@@ -180,7 +220,7 @@ pub fn m3_button(
     let default_w = 152.0 + if icon.is_some() { 22.0 } else { 0.0 };
     let w = width.unwrap_or(default_w);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, height), Sense::click());
-    let hovered = resp.hovered;
+    let hovered = resp.hovered();
     let pressed = resp.is_pointer_button_down_on();
 
     let (fill, fg, border) = match variant {
@@ -199,12 +239,12 @@ pub fn m3_button(
     };
     let radius = if pressed { 12.0 } else { height / 2.0 };
     let rounding = match connected {
-        ConnectedSide::None => Rounding::same(radius),
-        ConnectedSide::Left => Rounding { nw: radius, sw: radius, ne: 8.0, se: 8.0 },
-        ConnectedSide::Middle => Rounding::same(8.0),
-        ConnectedSide::Right => Rounding { nw: 8.0, sw: 8.0, ne: radius, se: radius },
+        ConnectedSide::None => corner(radius),
+        ConnectedSide::Left => corners(radius, 8.0, radius, 8.0),
+        ConnectedSide::Middle => corner(8.0),
+        ConnectedSide::Right => corners(8.0, radius, 8.0, radius),
     };
-    ui.painter().round_rect(rect, rounding, fill, border);
+    paint_round_rect(ui.painter(), rect, rounding, fill, border);
 
     let mut content_x = rect.left() + 16.0;
     if let Some(ic) = icon {
@@ -236,7 +276,7 @@ pub fn m3_switch(ui: &mut egui::Ui, label: &str, checked: bool, p: Palette) -> b
     );
     let track_fill = if checked { p.primary } else { p.surface_container_highest };
     let border = if checked { Stroke::NONE } else { Stroke::new(1.5, p.outline) };
-    ui.painter().round_rect(track, Rounding::same(track_h / 2.0), track_fill, border);
+    paint_round_rect(ui.painter(), track, corner(track_h / 2.0), track_fill, border);
 
     let thumb_r = if checked { 12.0 } else { 9.0 };
     let thumb_cx = track.left() + 16.0 + anim * (track_w - 32.0);
@@ -263,18 +303,18 @@ pub fn m3_slider(ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInclu
         Pos2::new(rect.left() + 8.0, rect.center().y - 8.0),
         Pos2::new(rect.right() - 8.0, rect.center().y + 8.0),
     );
-    ui.painter().round_rect(track, Rounding::same(8.0), p.secondary_container, Stroke::NONE);
+    paint_round_rect(ui.painter(), track, corner(8.0), p.secondary_container, Stroke::NONE);
     let filled_w = track.width() * t;
     if filled_w > 0.0 {
         let filled = Rect::from_min_size(track.min, Vec2::new(filled_w.max(16.0), track.height()));
-        ui.painter().round_rect(filled, Rounding::same(8.0), p.primary, Stroke::NONE);
+        paint_round_rect(ui.painter(), filled, corner(8.0), p.primary, Stroke::NONE);
     }
     let thumb_x = track.left() + filled_w;
     let thumb = Rect::from_center_size(
         Pos2::new(thumb_x, rect.center().y),
         Vec2::new(6.0, 40.0),
     );
-    ui.painter().round_rect(thumb, Rounding::same(3.0), p.primary, Stroke::NONE);
+    paint_round_rect(ui.painter(), thumb, corner(3.0), p.primary, Stroke::NONE);
 
     if resp.dragged() {
         let new_t = ((resp.interact_pointer_pos().map(|pos| pos.x).unwrap_or(thumb_x) - track.left())
@@ -293,7 +333,7 @@ pub fn m3_wavy_progress(ui: &mut egui::Ui, ratio: f32, p: Palette) {
         Pos2::new(rect.left(), rect.center().y - 5.0),
         Pos2::new(rect.right(), rect.center().y + 5.0),
     );
-    ui.painter().round_rect(track, Rounding::same(5.0), p.secondary_container, Stroke::NONE);
+    paint_round_rect(ui.painter(), track, corner(5.0), p.secondary_container, Stroke::NONE);
     let w = track.width() * ratio.clamp(0.0, 1.0);
     if w > 2.0 {
         let t = ui.ctx().input(|i| i.time);
@@ -313,7 +353,7 @@ pub fn m3_card(ui: &mut egui::Ui, p: Palette, fill: Color32, border: bool, add_c
     let frame = egui::Frame::default()
         .fill(fill)
         .stroke(if border { Stroke::new(1.0, p.outline_variant) } else { Stroke::NONE })
-        .corner_radius(CornerRadius::same(20.0))
+        .corner_radius(corner(20.0))
         .inner_margin(egui::Margin::same(20));
     frame.show(ui, add_contents);
 }
@@ -333,8 +373,8 @@ pub fn muted(ui: &mut egui::Ui, text: &str, p: Palette, size: f32) {
 pub fn icon_button(ui: &mut egui::Ui, icon: Icon, p: Palette) -> bool {
     let size = 40.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    let fill = if resp.hovered { p.primary_container } else { Color32::TRANSPARENT };
-    ui.painter().round_rect(rect, Rounding::same(size / 2.0), fill, Stroke::NONE);
+    let fill = if resp.hovered() { p.primary_container } else { Color32::TRANSPARENT };
+    paint_round_rect(ui.painter(), rect, corner(size / 2.0), fill, Stroke::NONE);
     draw_icon(ui.painter(), rect.shrink(9.0), icon, p.on_surface);
     resp.clicked()
 }

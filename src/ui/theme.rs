@@ -1,7 +1,7 @@
 //! Material 3 Expressive "Blue" token set exported by M3E Canvas
 //! (design/prompt.zh.md). Every colour in the UI comes from these roles.
 
-use eframe::egui::{self, Color32, FontDefinitions, FontFamily, Rounding, Stroke};
+use eframe::egui::{self, Color32, FontDefinitions, FontFamily, Stroke};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
@@ -126,7 +126,7 @@ pub fn apply_style(ctx: &egui::Context, dark: bool) {
             inactive: widget_visual(p.surface_container_highest, p.on_surface, p.outline, 20.0),
             hovered: widget_visual(p.surface_container_high, p.on_surface, p.outline, 20.0),
             active: widget_visual(p.primary_container, p.on_primary_container, p.primary, 20.0),
-            disabled: widget_visual(p.surface_container_low, p.on_surface_variant, p.outline_variant, 20.0),
+            open: widget_visual(p.surface_container_low, p.on_surface_variant, p.outline_variant, 20.0),
         },
         ..Default::default()
     });
@@ -149,7 +149,7 @@ fn widget_visual(
         weak_bg_fill: fill,
         bg_stroke: Stroke::new(1.0, border),
         fg_stroke: Stroke::new(1.5, text),
-        rounding: Rounding::same(radius),
+        corner_radius: egui::CornerRadius::from(radius),
         expansion: 0.0,
     }
 }

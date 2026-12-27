@@ -162,7 +162,7 @@ impl SpeakerToMicApp {
             let w = if self.rail_expanded { 176.0 } else { 72.0 };
             let (item_rect, resp) = child.allocate_exact_size(egui::vec2(w, 50.0), Sense::click());
             let fill = if selected { p.secondary_container } else { Color32::TRANSPARENT };
-            child.painter().round_rect(item_rect, egui::Rounding::same(25.0), fill, Stroke::NONE);
+            widgets::paint_round_rect(child.painter(), item_rect, widgets::corner(25.0), fill, Stroke::NONE);
             let fg = if selected { p.on_secondary_container } else { p.on_surface_variant };
             if self.rail_expanded {
                 draw_icon(child.painter(), egui::Rect::from_min_size(
@@ -480,7 +480,7 @@ impl SpeakerToMicApp {
 
         let list_h = ui.available_height() - 76.0;
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), list_h.max(180.0)), Sense::hover());
-        ui.painter().round_rect(rect, egui::Rounding::same(20.0), p.surface_container_low, Stroke::NONE);
+        widgets::paint_round_rect(ui.painter(), rect, widgets::corner(20.0), p.surface_container_low, Stroke::NONE);
         let mut child = ui.child_ui(rect.shrink(12.0), egui::Layout::top_down(egui::Align::LEFT));
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
             for pr in shown {
@@ -639,7 +639,7 @@ impl SpeakerToMicApp {
         let lines = log::lines();
         let available = ui.available_size();
         let (rect, _) = ui.allocate_exact_size(available, Sense::hover());
-        ui.painter().round_rect(rect, egui::Rounding::same(20.0), p.surface_container_low, Stroke::NONE);
+        widgets::paint_round_rect(ui.painter(), rect, widgets::corner(20.0), p.surface_container_low, Stroke::NONE);
         let mut child = ui.child_ui(rect.shrink(14.0), egui::Layout::top_down(egui::Align::LEFT));
         egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false])
             .show(&mut child, |ui| {
@@ -831,7 +831,6 @@ fn dropdown(ui: &mut egui::Ui, p: Palette, current: &str, options: &[String]) ->
         for opt in options {
             if ui.selectable_label(false, opt.as_str()).clicked() {
                 chosen = Some(opt.clone());
-                ui.close_menu();
             }
         }
     });

@@ -186,14 +186,14 @@ fn manager_loop(
                 {
                     let mut st = stats.write().unwrap();
                     st.state = ForwardState::Running;
-                    st.source_name = info.source_name.clone();
+                    st.source_name = info.source_label.clone();
                     st.cable_name = info.cable_name.clone();
                     st.sample_rate = info.sample_rate;
                     st.channels = info.channels;
                 }
                 log_line(format!(
                     "转发已建立：回环 {} @ {}Hz/{}ch -> 虚拟声卡 {}",
-                    info.source_name, info.sample_rate, info.channels, info.cable_name
+                    info.source_label, info.sample_rate, info.channels, info.cable_name
                 ));
                 last_default = devices::default_output_name();
                 let mut wait_until = Instant::now() + Duration::from_millis(500);

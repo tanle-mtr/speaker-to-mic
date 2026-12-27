@@ -119,7 +119,7 @@ pub fn run_session(
 
     let _ = capture_handle.join();
     let _ = render_handle.join();
-    bufq.clear();
+    bufq.lock().unwrap().clear();
 
     if let Some(err) = cap_err.lock().unwrap().take() {
         return Err(anyhow::anyhow!("采集线程异常：{err}"));
@@ -277,7 +277,7 @@ fn render_loop(
                 live.lock().unwrap().underruns += 1;
             }
             let q_frames = q.len() / 2;
-            let st = live.lock().unwrap();
+            let mut st = live.lock().unwrap();
             st.max_queue = st.max_queue.max(q_frames);
             st.buffer_ms = q_frames as f32 * 1000.0 / format.get_samplespersec() as f32;
             let soft_cap = target_frames + 4 * chunk_frames;

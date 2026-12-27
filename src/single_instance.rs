@@ -36,7 +36,7 @@ impl SingleInstance {
     pub fn acquire() -> Option<Self> {
         let name: Vec<u16> = MUTEX_NAME.encode_utf16().chain(std::iter::once(0)).collect();
         let handle = unsafe { CreateMutexW(std::ptr::null(), FALSE, name.as_ptr()) };
-        if handle == 0 {
+        if handle.is_null() {
             return None;
         }
         let err = unsafe { GetLastError() };

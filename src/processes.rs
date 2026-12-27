@@ -39,7 +39,7 @@ pub fn list_processes() -> Vec<ProcessInfo> {
     let mut list = Vec::new();
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snapshot == 0 || snapshot == -1 {
+        if snapshot.is_null() || (snapshot as isize) == -1 {
             return list;
         }
         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
