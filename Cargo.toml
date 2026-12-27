@@ -1,0 +1,32 @@
+[package]
+name = "speaker-to-mic"
+version = "2.0.0"
+edition = "2024"
+description = "Route Windows system or per-app audio to a virtual microphone via VB-Cable"
+license = "MIT"
+authors = ["tanle-mtr"]
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+eframe = "0.38"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+ureq = { version = "3", default-features = false, features = ["json", "native-tls"] }
+wasapi = "0.28"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

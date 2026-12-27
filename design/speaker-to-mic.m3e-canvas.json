@@ -1,0 +1,295 @@
+{
+  "title": "SpeakerToMic",
+  "brief": "Windows 桌面工具：把系统声音或指定应用的声音经 VB-Cable 虚拟声卡转发为虚拟麦克风，支持一键创建虚拟麦克风设备与应用内更新。",
+  "frame": "phone",
+  "platform": "web",
+  "paletteKey": "blue",
+  "theme": {
+    "dark": false,
+    "bothModes": true,
+    "contrast": "standard",
+    "shape": "rounded",
+    "font": "system",
+    "emphasized": true,
+    "motion": "expressive"
+  },
+  "frames": [
+    { "id": "home", "name": "控制台", "x": 0, "y": 0, "w": 1280, "h": 800, "note": "主控制台：显示转发状态、当前音源、虚拟麦克风输出、缓冲水位，并提供总开关与快捷操作。" },
+    { "id": "audio", "name": "音频路由", "x": 1360, "y": 0, "w": 1280, "h": 800, "note": "选择音源模式（系统默认输出/指定应用/指定播放设备）与虚拟麦克风写入端，调节增益与静音重启。" },
+    { "id": "apps", "name": "应用音源", "x": 2720, "y": 0, "w": 1280, "h": 800, "note": "列出正在播放声音或已运行的 Windows 应用，选中后仅转发该应用的音频（进程级 WASAPI loopback）。" },
+    { "id": "device", "name": "虚拟麦克风", "x": 4080, "y": 0, "w": 1280, "h": 800, "note": "检测已安装的虚拟麦克风设备，一键下载安装 VB-Cable 驱动以创建新的 CABLE Input / CABLE Output 端点。" },
+    { "id": "logs", "name": "运行日志", "x": 5440, "y": 0, "w": 1280, "h": 800, "note": "查看实时转发统计与运行日志，支持清空与导出。" },
+    { "id": "settings", "name": "设置", "x": 6800, "y": 0, "w": 1280, "h": 800, "note": "主题、开机自启、后台常驻与应用内更新（检查 GitHub Releases 并自动下载替换重启）。" }
+  ],
+  "groups": [
+    { "id": "g-home-rail", "x": 0, "y": 0, "axis": "x", "items": [
+      { "id": "home-nav", "kind": "navRail", "label": "", "icon": null, "variant": "filled",
+        "tabs": [
+          { "icon": "graphic_eq", "label": "控制台" }, { "icon": "tune", "label": "音频" },
+          { "icon": "apps", "label": "应用" }, { "icon": "mic", "label": "虚拟麦" },
+          { "icon": "article", "label": "日志" }, { "icon": "settings", "label": "设置" }
+        ], "selected": 0, "railExpanded": false,
+        "actions": {
+          "tab:1": { "to": "audio", "transition": "slide" }, "tab:2": { "to": "apps", "transition": "slide" },
+          "tab:3": { "to": "device", "transition": "slide" }, "tab:4": { "to": "logs", "transition": "slide" },
+          "tab:5": { "to": "settings", "transition": "slide" }
+        } }
+    ] },
+    { "id": "g-home-bar", "x": 96, "y": 0, "axis": "x", "items": [
+      { "id": "home-bar", "kind": "topAppBar", "label": "SpeakerToMic", "icon": "graphic_eq", "icon2": "settings", "variant": "filled",
+        "actions": { "icon2": { "to": "settings", "transition": "fade" } } }
+    ] },
+    { "id": "g-home-title", "x": 112, "y": 104, "axis": "x", "items": [
+      { "id": "home-title", "kind": "text", "label": "系统声音 / 指定应用 → 虚拟麦克风", "icon": null, "variant": "filled", "size": 28, "bold": true }
+    ] },
+    { "id": "g-home-status", "x": 112, "y": 152, "axis": "x", "items": [
+      { "id": "home-status-card", "kind": "card", "label": "转发运行中", "icon": "check_circle", "variant": "filled",
+        "supporting": "音源：系统默认扬声器回环 · 写入：CABLE Input (VB-Audio)",
+        "noImage": true, "size": 1152, "size2": 140,
+        "note": "实时显示转发状态、当前音源（系统或指定进程）与虚拟麦克风写入端；设备变化时按设备名自动重建音频流。" }
+    ] },
+    { "id": "g-home-switch", "x": 112, "y": 316, "axis": "x", "items": [
+      { "id": "home-power", "kind": "switch", "label": "开始转发 / 暂停转发", "icon": null, "variant": "filled",
+        "checked": true, "size": 1152,
+        "note": "总开关：开启时保持 WASAPI 只读回环采集并写入虚拟麦克风，关闭时释放音频流但不退出程序。" }
+    ] },
+    { "id": "g-home-gain", "x": 112, "y": 388, "axis": "x", "items": [
+      { "id": "home-gain", "kind": "slider", "label": "", "icon": null, "variant": "filled", "value": 33,
+        "note": "调节转发增益，映射范围 0.1×–3.0×，默认 1.0×。" }
+    ] },
+    { "id": "g-home-gain-label", "x": 112, "y": 444, "axis": "x", "items": [
+      { "id": "home-gain-text", "kind": "text", "label": "转发增益  1.0×", "icon": null, "variant": "filled", "size": 16 }
+    ] },
+    { "id": "g-home-progress", "x": 112, "y": 484, "axis": "x", "items": [
+      { "id": "home-level", "kind": "linearProgress", "label": "", "icon": null, "variant": "filled",
+        "value": 65, "wavy": true,
+        "note": "波浪形进度条显示实时音频电平与缓冲水位，缓冲目标约 256 ms。" }
+    ] },
+    { "id": "g-home-actions", "x": 112, "y": 548, "axis": "x", "items": [
+      { "id": "home-reconnect", "kind": "button", "label": "重新连接", "icon": "refresh", "variant": "tonal", "size": 182,
+        "note": "立即释放并重建采集流与写入流。" },
+      { "id": "home-open-apps", "kind": "button", "label": "选应用", "icon": "apps", "variant": "tonal", "size": 182,
+        "action": { "to": "apps", "transition": "slide" } },
+      { "id": "home-open-logs", "kind": "button", "label": "查看日志", "icon": "article", "variant": "outlined", "size": 182,
+        "action": { "to": "logs", "transition": "slide" } }
+    ] },
+    { "id": "g-home-stats", "x": 112, "y": 632, "axis": "x", "items": [
+      { "id": "home-stats-card", "kind": "card", "label": "缓冲 256 ms · 欠载 0 次 · 重连 0 次", "icon": "bolt", "variant": "tonal",
+        "supporting": "按设备名匹配回环 · 单实例互斥 · ±1.5% 自适应重采样",
+        "noImage": true, "size": 1152, "size2": 128 }
+    ] },
+
+    { "id": "g-audio-rail", "x": 1360, "y": 0, "axis": "x", "items": [
+      { "id": "audio-nav", "kind": "navRail", "label": "", "icon": null, "variant": "filled",
+        "tabs": [
+          { "icon": "graphic_eq", "label": "控制台" }, { "icon": "tune", "label": "音频" },
+          { "icon": "apps", "label": "应用" }, { "icon": "mic", "label": "虚拟麦" },
+          { "icon": "article", "label": "日志" }, { "icon": "settings", "label": "设置" }
+        ], "selected": 1, "railExpanded": false,
+        "actions": {
+          "tab:0": { "to": "home", "transition": "slide" }, "tab:2": { "to": "apps", "transition": "slide" },
+          "tab:3": { "to": "device", "transition": "slide" }, "tab:4": { "to": "logs", "transition": "slide" },
+          "tab:5": { "to": "settings", "transition": "slide" }
+        } }
+    ] },
+    { "id": "g-audio-bar", "x": 1456, "y": 0, "axis": "x", "items": [
+      { "id": "audio-bar", "kind": "topAppBar", "label": "音频路由", "icon": "arrow_back", "icon2": null, "variant": "filled",
+        "actions": { "icon": { "to": "home", "transition": "slide" } } }
+    ] },
+    { "id": "g-audio-title", "x": 1472, "y": 104, "axis": "x", "items": [
+      { "id": "audio-title", "kind": "text", "label": "选择音源与虚拟麦克风", "icon": null, "variant": "filled", "size": 28, "bold": true }
+    ] },
+    { "id": "g-audio-mode", "x": 1472, "y": 152, "axis": "x", "items": [
+      { "id": "audio-mode", "kind": "select", "label": "音源模式", "icon": "mic", "variant": "outlined",
+        "tabs": [{ "label": "系统默认输出" }, { "label": "指定应用录音" }, { "label": "指定播放设备" }], "selected": 0, "size": 1152,
+        "supporting": "指定应用使用 Windows 进程级 WASAPI 回环，只转发该应用播放的声音",
+        "note": "切换为「指定应用录音」时跳转到应用音源页选择进程。" }
+    ] },
+    { "id": "g-audio-source", "x": 1472, "y": 268, "axis": "x", "items": [
+      { "id": "audio-source", "kind": "select", "label": "采集源（指定播放设备时生效）", "icon": "speaker", "variant": "outlined",
+        "tabs": [{ "label": "跟随系统默认输出" }], "selected": 0, "size": 1152,
+        "supporting": "按默认输出设备名匹配同名 WASAPI 回环，不依赖会变动的设备索引" }
+    ] },
+    { "id": "g-audio-cable", "x": 1472, "y": 384, "axis": "x", "items": [
+      { "id": "audio-cable", "kind": "select", "label": "虚拟麦克风写入端", "icon": "cable", "variant": "outlined",
+        "tabs": [{ "label": "CABLE Input (VB-Audio)" }, { "label": "CABLE Input 2 (VB-Audio)" }], "selected": 0, "size": 1152,
+        "supporting": "可安装多个虚拟麦克风端点；会议软件把对应的 CABLE Output 选为麦克风",
+        "note": "选择已安装的 VB-Cable 渲染端点作为写入目标。" }
+    ] },
+    { "id": "g-audio-silence", "x": 1472, "y": 500, "axis": "x", "items": [
+      { "id": "audio-silence", "kind": "textField", "label": "静音重启阈值（秒，0 = 关闭）", "icon": "timer", "variant": "outlined",
+        "supporting": "超过阈值未收到采集数据时重启采集流；默认 0", "size": 1152 }
+    ] },
+    { "id": "g-audio-actions", "x": 1472, "y": 604, "axis": "x", "items": [
+      { "id": "audio-save", "kind": "button", "label": "保存并应用", "icon": "check", "variant": "filled", "size": 182,
+        "note": "保存配置到 config.toml 并立即重建音频流。" },
+      { "id": "audio-reset", "kind": "button", "label": "恢复默认", "icon": "restart_alt", "variant": "outlined", "size": 182 },
+      { "id": "audio-device", "kind": "button", "label": "管理虚拟麦", "icon": "mic", "variant": "tonal", "size": 182,
+        "action": { "to": "device", "transition": "slide" } }
+    ] },
+
+    { "id": "g-apps-rail", "x": 2720, "y": 0, "axis": "x", "items": [
+      { "id": "apps-nav", "kind": "navRail", "label": "", "icon": null, "variant": "filled",
+        "tabs": [
+          { "icon": "graphic_eq", "label": "控制台" }, { "icon": "tune", "label": "音频" },
+          { "icon": "apps", "label": "应用" }, { "icon": "mic", "label": "虚拟麦" },
+          { "icon": "article", "label": "日志" }, { "icon": "settings", "label": "设置" }
+        ], "selected": 2, "railExpanded": false,
+        "actions": {
+          "tab:0": { "to": "home", "transition": "slide" }, "tab:1": { "to": "audio", "transition": "slide" },
+          "tab:3": { "to": "device", "transition": "slide" }, "tab:4": { "to": "logs", "transition": "slide" },
+          "tab:5": { "to": "settings", "transition": "slide" }
+        } }
+    ] },
+    { "id": "g-apps-bar", "x": 2816, "y": 0, "axis": "x", "items": [
+      { "id": "apps-bar", "kind": "topAppBar", "label": "应用音源", "icon": "arrow_back", "icon2": null, "variant": "filled",
+        "actions": { "icon": { "to": "home", "transition": "slide" } } }
+    ] },
+    { "id": "g-apps-title", "x": 2832, "y": 104, "axis": "x", "items": [
+      { "id": "apps-title", "kind": "text", "label": "仅转发指定应用的声音", "icon": null, "variant": "filled", "size": 28, "bold": true }
+    ] },
+    { "id": "g-apps-search", "x": 2832, "y": 152, "axis": "x", "items": [
+      { "id": "apps-search", "kind": "searchBar", "label": "搜索进程名，如 chrome.exe / msedge.exe", "icon": "search", "icon2": null, "variant": "filled",
+        "note": "按名称过滤正在运行的应用，标注当前有音频会话的进程。" }
+    ] },
+    { "id": "g-apps-list", "x": 2832, "y": 224, "axis": "y", "items": [
+      { "id": "apps-item-1", "kind": "listItem", "label": "msedge.exe", "supporting": "进程 4820 · 正在播放音频", "icon": "apps", "variant": "filled",
+        "note": "点击选中该进程作为唯一音源，采集使用 PROCESS_LOOPBACK 模式（包含子进程）。" },
+      { "id": "apps-item-2", "kind": "listItem", "label": "chrome.exe", "supporting": "进程 3196 · 正在播放音频", "icon": "apps", "variant": "filled",
+        "note": "点击选中该进程作为唯一音源。" },
+      { "id": "apps-item-3", "kind": "listItem", "label": "Discord.exe", "supporting": "进程 7212 · 运行中", "icon": "apps", "variant": "filled" }
+    ] },
+    { "id": "g-apps-actions", "x": 2832, "y": 680, "axis": "x", "items": [
+      { "id": "apps-refresh", "kind": "button", "label": "刷新进程", "icon": "refresh", "variant": "outlined", "size": 182 },
+      { "id": "apps-system", "kind": "button", "label": "切回系统音源", "icon": "speaker", "variant": "tonal", "size": 182,
+        "note": "恢复跟随系统默认输出的整机回环转发。" }
+    ] },
+
+    { "id": "g-dev-rail", "x": 4080, "y": 0, "axis": "x", "items": [
+      { "id": "dev-nav", "kind": "navRail", "label": "", "icon": null, "variant": "filled",
+        "tabs": [
+          { "icon": "graphic_eq", "label": "控制台" }, { "icon": "tune", "label": "音频" },
+          { "icon": "apps", "label": "应用" }, { "icon": "mic", "label": "虚拟麦" },
+          { "icon": "article", "label": "日志" }, { "icon": "settings", "label": "设置" }
+        ], "selected": 3, "railExpanded": false,
+        "actions": {
+          "tab:0": { "to": "home", "transition": "slide" }, "tab:1": { "to": "audio", "transition": "slide" },
+          "tab:2": { "to": "apps", "transition": "slide" }, "tab:4": { "to": "logs", "transition": "slide" },
+          "tab:5": { "to": "settings", "transition": "slide" }
+        } }
+    ] },
+    { "id": "g-dev-bar", "x": 4176, "y": 0, "axis": "x", "items": [
+      { "id": "dev-bar", "kind": "topAppBar", "label": "虚拟麦克风", "icon": "arrow_back", "icon2": null, "variant": "filled",
+        "actions": { "icon": { "to": "home", "transition": "slide" } } }
+    ] },
+    { "id": "g-dev-title", "x": 4192, "y": 104, "axis": "x", "items": [
+      { "id": "dev-title", "kind": "text", "label": "创建与管理虚拟麦克风设备", "icon": null, "variant": "filled", "size": 28, "bold": true }
+    ] },
+    { "id": "g-dev-status", "x": 4192, "y": 152, "axis": "x", "items": [
+      { "id": "dev-status-card", "kind": "card", "label": "已检测到 1 个虚拟麦克风端点", "icon": "check_circle", "variant": "filled",
+        "supporting": "CABLE Input (VB-Audio Virtual Cable) → 对应麦克风为 CABLE Output",
+        "noImage": true, "size": 1152, "size2": 140,
+        "note": "枚举所有 VB-Cable 渲染端点；未检测到时提示安装虚拟声卡驱动。" }
+    ] },
+    { "id": "g-dev-create", "x": 4192, "y": 316, "axis": "x", "items": [
+      { "id": "dev-create-btn", "kind": "button", "label": "一键创建虚拟麦克风设备", "icon": "add", "variant": "filled", "size": 380,
+        "note": "下载 VB-Cable 官方驱动包并解压，以管理员权限静默安装，创建新的 CABLE Input / CABLE Output 虚拟端点；安装后刷新设备列表。" }
+    ] },
+    { "id": "g-dev-choose", "x": 4192, "y": 396, "axis": "x", "items": [
+      { "id": "dev-choose-btn", "kind": "button", "label": "选择本地安装程序", "icon": "folder_open", "variant": "outlined", "size": 380,
+        "note": "离线场景可手动选择 VBCABLE_Setup_x64.exe 以管理员权限安装。" }
+    ] },
+    { "id": "g-dev-refresh", "x": 4192, "y": 476, "axis": "x", "items": [
+      { "id": "dev-refresh-btn", "kind": "button", "label": "刷新设备列表", "icon": "refresh", "variant": "tonal", "size": 380 }
+    ] },
+    { "id": "g-dev-note", "x": 4192, "y": 568, "axis": "x", "items": [
+      { "id": "dev-note-card", "kind": "card", "label": "工作原理", "icon": "info", "variant": "outlined",
+        "supporting": "Windows 虚拟麦克风由内核虚拟声卡驱动提供；本工具自动完成驱动安装并只做只读回环采集与写入，不修改物理扬声器路径。",
+        "noImage": true, "size": 1152, "size2": 140 }
+    ] },
+
+    { "id": "g-logs-rail", "x": 5440, "y": 0, "axis": "x", "items": [
+      { "id": "logs-nav", "kind": "navRail", "label": "", "icon": null, "variant": "filled",
+        "tabs": [
+          { "icon": "graphic_eq", "label": "控制台" }, { "icon": "tune", "label": "音频" },
+          { "icon": "apps", "label": "应用" }, { "icon": "mic", "label": "虚拟麦" },
+          { "icon": "article", "label": "日志" }, { "icon": "settings", "label": "设置" }
+        ], "selected": 4, "railExpanded": false,
+        "actions": {
+          "tab:0": { "to": "home", "transition": "slide" }, "tab:1": { "to": "audio", "transition": "slide" },
+          "tab:2": { "to": "apps", "transition": "slide" }, "tab:3": { "to": "device", "transition": "slide" },
+          "tab:5": { "to": "settings", "transition": "slide" }
+        } }
+    ] },
+    { "id": "g-logs-bar", "x": 5536, "y": 0, "axis": "x", "items": [
+      { "id": "logs-bar", "kind": "topAppBar", "label": "运行日志", "icon": "arrow_back", "icon2": null, "variant": "filled",
+        "actions": { "icon": { "to": "home", "transition": "slide" } } }
+    ] },
+    { "id": "g-logs-title", "x": 5552, "y": 104, "axis": "x", "items": [
+      { "id": "logs-title", "kind": "text", "label": "实时诊断", "icon": null, "variant": "filled", "size": 28, "bold": true }
+    ] },
+    { "id": "g-logs-stats", "x": 5552, "y": 152, "axis": "x", "items": [
+      { "id": "logs-stat-card", "kind": "card", "label": "回调 0 次 · 平均块 512 帧 · 欠载 0 次", "icon": "monitoring", "variant": "tonal",
+        "supporting": "峰值积压 0 帧 · 重连 0 次 · 采集异常均已自动恢复",
+        "noImage": true, "size": 1152, "size2": 128 }
+    ] },
+    { "id": "g-logs-box", "x": 5552, "y": 304, "axis": "x", "items": [
+      { "id": "logs-box", "kind": "box", "label": "", "icon": null, "variant": "filled",
+        "size": 1152, "size2": 344, "fill": "surfaceContainerLow", "radiusTop": 20, "radiusBottom": 20,
+        "note": "等宽滚动日志区，显示 speaker_to_mic.log 的启动、设备匹配、转发统计与异常重连记录。" }
+    ] },
+    { "id": "g-logs-actions", "x": 5552, "y": 684, "axis": "x", "items": [
+      { "id": "logs-clear", "kind": "button", "label": "清空日志", "icon": "delete_outline", "variant": "outlined", "size": 182 },
+      { "id": "logs-export", "kind": "button", "label": "导出日志", "icon": "download", "variant": "tonal", "size": 182 }
+    ] },
+
+    { "id": "g-set-rail", "x": 6800, "y": 0, "axis": "x", "items": [
+      { "id": "set-nav", "kind": "navRail", "label": "", "icon": null, "variant": "filled",
+        "tabs": [
+          { "icon": "graphic_eq", "label": "控制台" }, { "icon": "tune", "label": "音频" },
+          { "icon": "apps", "label": "应用" }, { "icon": "mic", "label": "虚拟麦" },
+          { "icon": "article", "label": "日志" }, { "icon": "settings", "label": "设置" }
+        ], "selected": 5, "railExpanded": false,
+        "actions": {
+          "tab:0": { "to": "home", "transition": "slide" }, "tab:1": { "to": "audio", "transition": "slide" },
+          "tab:2": { "to": "apps", "transition": "slide" }, "tab:3": { "to": "device", "transition": "slide" },
+          "tab:4": { "to": "logs", "transition": "slide" }
+        } }
+    ] },
+    { "id": "g-set-bar", "x": 6896, "y": 0, "axis": "x", "items": [
+      { "id": "set-bar", "kind": "topAppBar", "label": "设置", "icon": "arrow_back", "icon2": null, "variant": "filled",
+        "actions": { "icon": { "to": "home", "transition": "slide" } } }
+    ] },
+    { "id": "g-set-title", "x": 6912, "y": 104, "axis": "x", "items": [
+      { "id": "set-title", "kind": "text", "label": "偏好、自启与应用内更新", "icon": null, "variant": "filled", "size": 28, "bold": true }
+    ] },
+    { "id": "g-set-dark", "x": 6912, "y": 152, "axis": "x", "items": [
+      { "id": "set-dark", "kind": "switch", "label": "深色主题", "icon": null, "variant": "filled", "checked": false, "size": 1152,
+        "note": "在浅色与深色 Material 3 Expressive 配色之间切换，并持久化到配置文件。" }
+    ] },
+    { "id": "g-set-autostart", "x": 6912, "y": 220, "axis": "x", "items": [
+      { "id": "set-autostart", "kind": "switch", "label": "开机自启（当前用户的登录计划任务）", "icon": null, "variant": "filled",
+        "checked": false, "size": 1152,
+        "note": "开启时创建名为 SpeakerToMic 的登录自启计划任务，关闭时删除该任务。" }
+    ] },
+    { "id": "g-set-headless", "x": 6912, "y": 288, "axis": "x", "items": [
+      { "id": "set-headless", "kind": "switch", "label": "后台常驻（启动时隐藏窗口，仅保留转发）", "icon": null, "variant": "filled",
+        "checked": false, "size": 1152 }
+    ] },
+    { "id": "g-set-update", "x": 6912, "y": 364, "axis": "x", "items": [
+      { "id": "set-update-card", "kind": "card", "label": "应用内更新", "icon": "system_update", "variant": "tonal",
+        "supporting": "启动时自动检查 GitHub Releases，发现新版本后下载 exe 并自动替换重启",
+        "noImage": true, "size": 1152, "size2": 120 }
+    ] },
+    { "id": "g-set-update-actions", "x": 6912, "y": 504, "axis": "x", "items": [
+      { "id": "set-check-update", "kind": "button", "label": "检查更新", "icon": "refresh", "variant": "outlined", "size": 182 },
+      { "id": "set-do-update", "kind": "button", "label": "立即更新", "icon": "download", "variant": "filled", "size": 182,
+        "note": "下载最新 Release 的 SpeakerToMic.exe，启动外部替换脚本等待旧进程退出后覆盖并重启。" }
+    ] },
+    { "id": "g-set-about", "x": 6912, "y": 584, "axis": "x", "items": [
+      { "id": "set-about", "kind": "card", "label": "关于 SpeakerToMic", "icon": "info", "variant": "outlined",
+        "supporting": "Rust 重写版 · WASAPI 只读回环 / 进程级回环 · MIT 许可证 · UI 由 M3E Canvas 设计",
+        "noImage": true, "size": 1152, "size2": 140 }
+    ] }
+  ]
+}

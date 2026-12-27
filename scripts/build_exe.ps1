@@ -1,20 +1,16 @@
-# 打包 SpeakerToMic 为单个无窗口 exe。
+# 构建 SpeakerToMic 单文件 exe（无控制台窗口）。
 # 在仓库根目录运行： powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 
-# 优先使用仓库内虚拟环境，否则回退到系统 python
-$py = "python"
-if (Test-Path (Join-Path $root ".venv\Scripts\python.exe")) {
-    $py = Join-Path $root ".venv\Scripts\python.exe"
-}
-
 Push-Location $root
 try {
-    & $py -m PyInstaller --noconfirm --onefile --noconsole --name SpeakerToMic `
-        --collect-all pyaudiowpatch `
-        --collect-all sounddevice `
-        (Join-Path "src" "speaker_to_mic.py")
+    cargo build --release
+    if ($LASTEXITCODE -ne 0) { throw "cargo build --release 失败" }
+    New-Item -ItemType Directory -Force -Path (Join-Path $root "dist") | Out-Null
+    Copy-Item -Force `
+        (Join-Path $root "target\release\speaker-to-mic.exe") `
+        (Join-Path $root "dist\SpeakerToMic.exe")
     Write-Host "Done -> dist\SpeakerToMic.exe"
 }
 finally {

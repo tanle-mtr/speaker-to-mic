@@ -1,18 +1,10 @@
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-.venv/
-venv/
-env/
+# Rust
+/target/
+/dist/
 
-# PyInstaller
-build/
-dist/
-*.spec
-
-# Logs
+# Runtime outputs
 *.log
+config.toml
 
 # OS / editor
 Thumbs.db
