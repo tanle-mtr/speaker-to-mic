@@ -825,7 +825,7 @@ fn dropdown(ui: &mut egui::Ui, p: Palette, current: &str, options: &[String]) ->
         [width, 44.0],
         egui::Button::new(RichText::new(current).size(14.0).color(p.on_surface))
             .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::new(1.0, p.outline))
+            .stroke(Stroke::new(1.0_f32, p.outline))
             .corner_radius(16.0),
     );
     egui::Popup::menu(&resp).show(|ui| {

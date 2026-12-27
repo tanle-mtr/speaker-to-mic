@@ -6,7 +6,7 @@ use windows_sys::Win32::System::Threading::{
 const MUTEX_NAME: &str = "Local\\SpeakerToMic_SingleInstance_v2";
 const ERROR_ALREADY_EXISTS: u32 = 183;
 
-extern "system" {
+unsafe extern "system" {
     fn CreateMutexW(
         lp_mutex_attributes: *const std::ffi::c_void,
         b_initial_owner: i32,

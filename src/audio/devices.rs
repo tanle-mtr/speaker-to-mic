@@ -88,7 +88,7 @@ pub fn find_cable_device(keyword: &str, index: usize) -> Result<Device> {
 
 /// Common float32 stereo format at the shared engine's sample rate.
 pub fn common_format(source: &Device) -> Result<WaveFormat> {
-    let mut client = source.get_iaudioclient()?;
+    let client = source.get_iaudioclient()?;
     let mix = client.get_mixformat()?;
     let rate = mix.get_samplespersec() as usize;
     Ok(WaveFormat::new(32, 32, wasapi::SampleType::Float, rate, 2, Some(0x3)))

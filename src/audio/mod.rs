@@ -161,7 +161,7 @@ fn manager_loop(
     reconnect: Arc<AtomicBool>,
 ) {
     let _ = wasapi::initialize_mta();
-    let mut last_default = devices::default_output_name();
+    let mut last_default = None;
     let mut last_drift_check = Instant::now();
     let mut last_stat_log = Instant::now();
 
