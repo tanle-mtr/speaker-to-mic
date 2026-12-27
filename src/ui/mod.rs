@@ -462,8 +462,9 @@ impl SpeakerToMicApp {
         }
 
         let filter = self.process_filter.to_lowercase();
-        let shown: Vec<&ProcessInfo> = self.processes.iter()
+        let shown: Vec<ProcessInfo> = self.processes.iter()
             .filter(|pr| filter.is_empty() || pr.name.to_lowercase().contains(&filter))
+            .cloned()
             .collect();
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.process_filter)
