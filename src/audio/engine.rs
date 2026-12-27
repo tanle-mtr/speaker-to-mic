@@ -110,7 +110,7 @@ pub fn run_session(
     let render_handle = std::thread::Builder::new()
         .name("stmrender".into())
         .spawn(move || {
-            if let Err(err) = render_loop(ren_cfg, cable, format, ren_buf, ren_live, chunk_frames, target_frames, &ren_stop) {
+            if let Err(err) = render_loop(ren_cfg, format, ren_buf, ren_live, chunk_frames, target_frames, &ren_stop) {
                 *ren_err_t.lock().unwrap() = Some(format!("{err:#}"));
                 ren_stop.store(true, Ordering::SeqCst);
             }
@@ -226,7 +226,6 @@ fn capture_loop(
 
 fn render_loop(
     cfg: Config,
-    cable: wasapi::Device,
     format: WaveFormat,
     bufq: Arc<Mutex<VecDeque<f32>>>,
     live: Arc<Mutex<LiveStats>>,
@@ -235,7 +234,7 @@ fn render_loop(
     stop: &AtomicBool,
 ) -> Result<()> {
     let _ = initialize_mta();
-    let _ = &cfg;
+    let cable = devices::find_cable_device(&cfg.cable, cfg.cable_index)?;
     let mut client = cable.get_iaudioclient()?;
     let (default_period, _) = client.get_device_period()?;
     client.initialize_client(

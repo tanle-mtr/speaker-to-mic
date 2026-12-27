@@ -1,7 +1,7 @@
 pub mod theme;
 pub mod widgets;
 
-use crate::audio::{AudioManager, AudioStats, ForwardState, devices};
+use crate::audio::{AudioManager, ForwardState, devices};
 use crate::autostart;
 use crate::config::{Config, SourceMode, app_dir};
 use crate::log;
@@ -139,7 +139,7 @@ impl SpeakerToMicApp {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(rail_w, ui.available_height()), Sense::hover());
         ui.painter().rect_filled(rect, 0.0, p.surface_container);
 
-        let mut child = ui.child_ui(rect, egui::Layout::top_down(egui::Align::Center));
+        let mut child = ui.child_ui(rect, egui::Layout::top_down(egui::Align::Center), None);
         child.add_space(12.0);
         child.horizontal(|h| {
             h.add_space(12.0);
@@ -199,7 +199,7 @@ impl SpeakerToMicApp {
     fn draw_top_bar(&mut self, ui: &mut egui::Ui, p: Palette) {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 60.0), Sense::hover());
         ui.painter().rect_filled(rect, 0.0, p.surface);
-        let mut child = ui.child_ui(rect, egui::Layout::left_to_right(egui::Align::Center));
+        let mut child = ui.child_ui(rect, egui::Layout::left_to_right(egui::Align::Center), None);
         child.add_space(16.0);
         if self.screen != Screen::Home {
             if icon_button(&mut child, Icon::Back, p) {
@@ -481,7 +481,7 @@ impl SpeakerToMicApp {
         let list_h = ui.available_height() - 76.0;
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), list_h.max(180.0)), Sense::hover());
         widgets::paint_round_rect(ui.painter(), rect, widgets::corner(20.0), p.surface_container_low, Stroke::NONE);
-        let mut child = ui.child_ui(rect.shrink(12.0), egui::Layout::top_down(egui::Align::LEFT));
+        let mut child = ui.child_ui(rect.shrink(12.0), egui::Layout::top_down(egui::Align::LEFT), None);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
             for pr in shown {
                 let selected = cfg.source_mode == SourceMode::Process && cfg.process_id == Some(pr.pid);
@@ -640,7 +640,7 @@ impl SpeakerToMicApp {
         let available = ui.available_size();
         let (rect, _) = ui.allocate_exact_size(available, Sense::hover());
         widgets::paint_round_rect(ui.painter(), rect, widgets::corner(20.0), p.surface_container_low, Stroke::NONE);
-        let mut child = ui.child_ui(rect.shrink(14.0), egui::Layout::top_down(egui::Align::LEFT));
+        let mut child = ui.child_ui(rect.shrink(14.0), egui::Layout::top_down(egui::Align::LEFT), None);
         egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false])
             .show(&mut child, |ui| {
                 for line in lines.iter().rev() {
@@ -794,6 +794,7 @@ impl eframe::App for SpeakerToMicApp {
                     let mut body_ui = ui.child_ui(
                         egui::Rect::from_min_size(ui.cursor().min, content),
                         egui::Layout::top_down(egui::Align::LEFT),
+                        None,
                     );
                     body_ui.set_width((content.x - 32.0).max(320.0));
                     body_ui.set_clip_rect(egui::Rect::from_min_max(

@@ -336,7 +336,7 @@ pub fn m3_wavy_progress(ui: &mut egui::Ui, ratio: f32, p: Palette) {
     paint_round_rect(ui.painter(), track, corner(5.0), p.secondary_container, Stroke::NONE);
     let w = track.width() * ratio.clamp(0.0, 1.0);
     if w > 2.0 {
-        let t = ui.ctx().input(|i| i.time);
+        let t = ui.ctx().input(|i| i.time) as f32;
         let mut pts = Vec::new();
         let steps = (w / 3.0).max(8.0) as usize;
         for i in 0..=steps {

@@ -94,7 +94,7 @@ pub fn install_fonts(ctx: &egui::Context) {
         if let Ok(bytes) = std::fs::read(path) {
             fonts.font_data.insert(
                 "m3e-cjk".to_owned(),
-                egui::FontData::from_owned(bytes),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
             );
             // Put the CJK font first so both Latin and Chinese use one coherent UI face.
             for family in [FontFamily::Proportional, FontFamily::Monospace] {
@@ -114,7 +114,7 @@ pub fn apply_style(ctx: &egui::Context, dark: bool) {
         panel_fill: p.surface,
         window_fill: p.surface,
         code_bg_color: p.surface_container_low,
-        selection: egui::Selection {
+        selection: egui::style::Selection {
             bg_fill: p.primary_container,
             stroke: Stroke::new(0.0, egui::Color32::TRANSPARENT),
         },
@@ -134,7 +134,7 @@ pub fn apply_style(ctx: &egui::Context, dark: bool) {
         s.spacing.item_spacing = egui::vec2(12.0, 10.0);
         s.spacing.button_padding = egui::vec2(20.0, 12.0);
         s.spacing.window_margin = egui::Margin::same(0);
-        s.text_cursor.stroke = Stroke::new(2.0, p.primary);
+        s.visuals.text_cursor.stroke = Stroke::new(2.0, p.primary);
     });
 }
 
