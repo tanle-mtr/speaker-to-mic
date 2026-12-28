@@ -5,7 +5,7 @@
 
 # Runtime outputs
 *.log
-config.toml
+/config.toml
 
 # OS / editor
 Thumbs.db

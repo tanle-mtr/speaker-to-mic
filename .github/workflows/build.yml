@@ -113,6 +113,8 @@ jobs:
       - name: Build driver package with cargo-wdk
         shell: pwsh
         working-directory: driver
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
           cargo wdk build --profile release
           if ($LASTEXITCODE -ne 0) { throw "cargo wdk build failed" }
