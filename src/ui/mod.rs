@@ -207,12 +207,9 @@ impl SpeakerToMicApp {
             }
             child.add_space(8.0);
         } else {
-            let ir = egui::Rect::from_min_size(
-                egui::Pos2::new(child.cursor().min.x + 6.0, child.cursor().min.y + 18.0),
-                egui::vec2(22.0, 22.0),
-            );
+            let (ir, _) = child.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::hover());
             draw_icon(child.painter(), ir, Icon::Wave, p.primary);
-            child.add_space(38.0);
+            child.add_space(12.0);
         }
         child.label(RichText::new(self.screen_title()).size(19.0).strong().color(p.on_surface));
         child.add_space(child.available_width() - 48.0);
@@ -257,9 +254,8 @@ impl SpeakerToMicApp {
         };
         m3_card(ui, p, fill, false, |ui| {
             ui.horizontal(|ui| {
-                let ir = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(26.0, 26.0));
+                let (ir, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::hover());
                 draw_icon(ui.painter(), ir, icon, p.primary);
-                ui.add_space(10.0);
                 ui.vertical(|ui| {
                     body(ui, &title, p, 18.0);
                     ui.add_space(4.0);
@@ -563,9 +559,8 @@ impl SpeakerToMicApp {
         };
         m3_card(ui, p, fill, false, |ui| {
             ui.horizontal(|ui| {
-                let ir = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(26.0, 26.0));
+                let (ir, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::hover());
                 draw_icon(ui.painter(), ir, icon, p.primary);
-                ui.add_space(10.0);
                 ui.vertical(|ui| {
                     body(ui, &title, p, 18.0);
                     ui.add_space(4.0);
@@ -718,9 +713,9 @@ impl SpeakerToMicApp {
         };
         m3_card(ui, p, p.secondary_container, false, |ui| {
             ui.horizontal(|ui| {
-                let ir = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(24.0, 24.0));
+                let (ir, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::hover());
                 draw_icon(ui.painter(), ir, Icon::Download, p.primary);
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 body(ui, "应用内更新", p, 16.0);
             });
             ui.add_space(4.0);
@@ -772,6 +767,10 @@ impl SpeakerToMicApp {
 }
 
 impl eframe::App for SpeakerToMicApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        palette(self.dark).surface.to_normalized_gamma_f32()
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.show_signal.poll() {
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
@@ -786,12 +785,19 @@ impl eframe::App for SpeakerToMicApp {
         apply_style(ctx, self.dark);
         let p = palette(self.dark);
 
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::default().fill(p.surface).inner_margin(egui::Margin::ZERO))
+            .show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 self.draw_rail(ui, p);
                 ui.vertical(|ui| {
                     self.draw_top_bar(ui, p);
                     let content = ui.available_size();
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(ui.cursor().min, content),
+                        0.0,
+                        p.surface,
+                    );
                     let mut body_ui = ui.child_ui(
                         egui::Rect::from_min_size(ui.cursor().min, content),
                         egui::Layout::top_down(egui::Align::LEFT),
