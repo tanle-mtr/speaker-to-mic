@@ -1,6 +1,9 @@
-//! Create/install VB-Cable virtual microphone devices from inside the app.
-//! Windows virtual microphones require a kernel audio driver, so this module fetches
-//! the official VB-Cable driver pack (or uses a local installer) and launches it elevated.
+//! Manage SpeakerToMic's own self-developed kernel microphone driver.
+//! No third-party driver (such as VB-Cable) is downloaded or installed anywhere.
+//!
+//! The kernel driver `.sys` is compiled in GitHub Actions from the Rust sources in `driver/`
+//! and signed with this project's test code-signing certificate. Public certificate is bundled
+//! inside the package so Windows trusts the driver once imported (and test signing is enabled).
 
 use crate::audio::devices;
 use anyhow::{Context, Result, bail};
@@ -8,70 +11,174 @@ use std::path::{Path, PathBuf};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
-pub const VB_CABLE_ZIP_URL: &str =
-    "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip";
+pub const DRIVER_ZIP_URL: &str =
+    "https://github.com/tanle-mtr/speaker-to-mic/releases/latest/download/SpeakerToMicDriver-win-x64-testsigned.zip";
 
-pub fn list_cables(keyword: &str) -> Vec<String> {
-    devices::list_cable_devices(keyword)
+const DRIVER_INF_NAME: &str = "stmic_driver.inf";
+const DRIVER_CER_NAME: &str = "SpeakerToMicDriver.cer";
+
+/// Our own microphone capture endpoints visible to Windows.
+pub fn list_own_microphones() -> Vec<String> {
+    devices::list_capture_devices()
+        .into_iter()
+        .filter(|n| n.to_lowercase().contains("speakertomic"))
+        .collect()
 }
 
-/// Download the official driver pack, extract the 64-bit setup and run it elevated.
-/// If `local_installer` is provided, skip the download and run that executable instead.
-pub fn create_virtual_microphone(local_installer: Option<&Path>) -> Result<String> {
-    let setup = match local_installer {
-        Some(path) => path.to_path_buf(),
-        None => download_and_extract()?,
+pub fn is_own_driver_active() -> bool {
+    !list_own_microphones().is_empty()
+}
+
+#[repr(C)]
+struct CodeIntegrityInfo {
+    length: u32,
+    options: u32,
+}
+
+unsafe extern "system" {
+    fn NtQuerySystemInformation(
+        info_class: u32,
+        info: *mut core::ffi::c_void,
+        length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+}
+
+/// True when Windows kernel test signing is enabled (SystemCodeIntegrityInformation = 103,
+/// CODE_INTEGRITY_OPTION_TEST_SIGN = 0x02). Requires no admin rights.
+pub fn testsigning_enabled() -> bool {
+    let mut info = CodeIntegrityInfo {
+        length: std::mem::size_of::<CodeIntegrityInfo>() as u32,
+        options: 0,
     };
-    run_elevated(&setup, "/i -h")?;
-    Ok(format!(
-        "已以管理员权限启动 {}；请在 UAC 弹窗中确认，完成后点击「刷新设备列表」。",
-        setup.file_name().unwrap_or_default().to_string_lossy()
-    ))
+    let status = unsafe {
+        NtQuerySystemInformation(
+            103,
+            &mut info as *mut CodeIntegrityInfo as *mut core::ffi::c_void,
+            info.length,
+            std::ptr::null_mut(),
+        )
+    };
+    status >= 0 && (info.options & 0x02) != 0
 }
 
-fn download_and_extract() -> Result<PathBuf> {
-    let _ = wasapi::initialize_mta();
-    let temp = std::env::temp_dir().join("speaker_to_mic_vbcable");
+/// Download (or use local) SpeakerToMic driver package, then run an elevated script that
+/// imports our test certificate into Root/TrustedPublisher and installs with pnputil.
+pub fn install_self_driver(local_zip: Option<&Path>) -> Result<String> {
+    let dir = prepare_package(local_zip)?;
+    let inf = dir.join(DRIVER_INF_NAME);
+    let cer = dir.join(DRIVER_CER_NAME);
+    if !inf.exists() || !cer.exists() {
+        bail!("驱动包不完整（缺少 {} 或 {}）", DRIVER_INF_NAME, DRIVER_CER_NAME);
+    }
+    run_installer_script(&inf, &cer)
+}
+
+fn prepare_package(local_zip: Option<&Path>) -> Result<PathBuf> {
+    let temp = std::env::temp_dir().join("stmic_self_driver_pkg");
+    if temp.exists() {
+        let _ = std::fs::remove_dir_all(&temp);
+    }
     std::fs::create_dir_all(&temp)?;
-    let zip_path = temp.join("VBCABLE_Driver_Pack.zip");
 
-    let resp = ureq::get(VB_CABLE_ZIP_URL)
-        .header("User-Agent", "SpeakerToMic/2.0")
-        .call()
-        .context("下载 VB-Cable 驱动包失败，请检查网络或选择本地安装程序")?;
-    let mut reader = resp.into_body().into_reader();
-    let mut file = std::fs::File::create(&zip_path)?;
-    std::io::copy(&mut reader, &mut file).context("写入 VB-Cable 驱动包失败")?;
-    drop(file);
-
-    let archive_file = std::fs::File::open(&zip_path)?;
-    let mut archive = zip::ZipArchive::new(archive_file).context("解压 VB-Cable 驱动包失败")?;
-    let mut setup_name = None;
-    for i in 0..archive.len() {
-        let entry = archive.by_index(i)?;
-        let name = entry.name().to_string();
-        let lower = name.to_lowercase();
-        if lower.ends_with("setup_x64.exe") {
-            setup_name = Some(name);
-            break;
+    let zip_path = match local_zip {
+        Some(p) => p.to_path_buf(),
+        None => {
+            let target = temp.join("driver.zip");
+            let resp = ureq::get(DRIVER_ZIP_URL)
+                .header("User-Agent", "SpeakerToMic-DriverInstaller")
+                .call()
+                .context("下载自研驱动包失败，请检查网络后重试")?;
+            let mut reader = resp.into_body().into_reader();
+            let mut f = std::fs::File::create(&target)?;
+            std::io::copy(&mut reader, &mut f).context("保存自研驱动包失败")?;
+            target
         }
-        if lower.ends_with(".exe") && lower.contains("setup") && setup_name.is_none() {
-            setup_name = Some(name);
+    };
+
+    let file = std::fs::File::open(&zip_path).context("打开自研驱动压缩包失败")?;
+    let mut archive = zip::ZipArchive::new(file).context("解压自研驱动包失败")?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        let clean = Path::new(entry.name())
+            .file_name()
+            .map(|s| s.to_os_string())
+            .unwrap_or_default();
+        if clean.is_empty() {
+            continue;
+        }
+        let out_path = temp.join(clean);
+        if let Ok(mut out) = std::fs::File::create(&out_path) {
+            std::io::copy(&mut entry, &mut out)?;
         }
     }
-    let setup_name = setup_name.context("驱动包中未找到 VBCABLE_Setup_x64.exe")?;
-    let mut entry = archive.by_name(&setup_name)?;
-    let setup_path = temp.join(&setup_name);
-    let mut out = std::fs::File::create(&setup_path)?;
-    std::io::copy(&mut entry, &mut out)?;
-    Ok(setup_path)
+    Ok(temp)
 }
 
-fn run_elevated(exe: &Path, params: &str) -> Result<()> {
-    if !exe.exists() {
-        bail!("安装程序不存在：{}", exe.display());
+fn run_installer_script(inf: &Path, cer: &Path) -> Result<String> {
+    let work = std::env::temp_dir().join("stmic_self_driver_install");
+    std::fs::create_dir_all(&work)?;
+    let result_file = work.join("result.txt");
+    let log_file = work.join("install.log");
+    let script_file = work.join("install.ps1");
+    let _ = std::fs::remove_file(&result_file);
+
+    let inf_s = inf.to_string_lossy().replace('\'', "''");
+    let cer_s = cer.to_string_lossy().replace('\'', "''");
+    let res_s = result_file.to_string_lossy().replace('\'', "''");
+    let log_s = log_file.to_string_lossy().replace('\'', "''");
+
+    // Pure ASCII PowerShell so Windows PowerShell 5.1 parses it cleanly without BOM issues.
+    let script = format!(
+        "$ErrorActionPreference = 'Continue'\r\n\
+         $res = '{res_s}'\r\n\
+         $log = '{log_s}'\r\n\
+         try {{\r\n\
+           Import-Certificate -FilePath '{cer_s}' -CertStoreLocation Cert:\\LocalMachine\\Root | Out-Null\r\n\
+           Import-Certificate -FilePath '{cer_s}' -CertStoreLocation Cert:\\LocalMachine\\TrustedPublisher | Out-Null\r\n\
+           pnputil.exe /add-driver '{inf_s}' /install *>&1 | Out-File -FilePath $log -Encoding ascii\r\n\
+           if ($LASTEXITCODE -eq 0) {{ Set-Content -Path $res -Value 'OK' -Encoding ascii }} else {{ Set-Content -Path $res -Value \"FAIL:$LASTEXITCODE\" -Encoding ascii }}\r\n\
+         }} catch {{\r\n\
+           ($_ | Out-String) | Out-File -FilePath $log -Encoding ascii\r\n\
+           Set-Content -Path $res -Value 'ERR' -Encoding ascii\r\n\
+         }}\r\n"
+    );
+    std::fs::write(&script_file, script)?;
+
+    let params = format!(
+        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"",
+        script_file.display()
+    );
+    run_elevated("powershell.exe", &params)?;
+
+    for _ in 0..180 {
+        if result_file.exists() {
+            let status = std::fs::read_to_string(&result_file).unwrap_or_default();
+            let detail = std::fs::read_to_string(&log_file).unwrap_or_default();
+            let summary = detail.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
+            if status.trim() == "OK" {
+                return Ok(format!(
+                    "自研驱动包安装成功！日志：{}",
+                    if summary.is_empty() { "已提交 PnP 管理器".into() } else { summary }
+                ));
+            }
+            bail!("自研驱动安装未完成（{status}）：{}", if summary.is_empty() { "请确认已开启测试签名".into() } else { summary });
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
     }
-    let exe_w: Vec<u16> = exe.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+    bail!("等待安装结果超时：请确认是否完成了 UAC 管理员确认")
+}
+
+/// Enable Windows test signing (`bcdedit /set testsigning on`) and schedule a reboot in 45s
+/// (user can cancel with `shutdown /a`). Requires UAC approval; Secure Boot must be disabled.
+pub fn enable_testsigning_and_reboot() -> Result<String> {
+    let params = "/c bcdedit /set testsigning on && shutdown /r /t 45 /c \"SpeakerToMic: test signing enabled, reboot in 45s (run shutdown /a to cancel)\"";
+    run_elevated("cmd.exe", params)?;
+    Ok("已提交开启测试签名（请在 UAC 弹窗中确认）。确认后系统将在 45 秒后重启；如需取消可运行 shutdown /a。".into())
+}
+
+fn run_elevated(exe: &str, params: &str) -> Result<()> {
+    let exe_w: Vec<u16> = exe.encode_utf16().chain(std::iter::once(0)).collect();
     let op_w: Vec<u16> = "runas".encode_utf16().chain(std::iter::once(0)).collect();
     let params_w: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
     let ret = unsafe {
@@ -84,8 +191,8 @@ fn run_elevated(exe: &Path, params: &str) -> Result<()> {
             SW_HIDE,
         )
     };
-    if ret as usize <= 32 {
-        bail!("提权启动安装程序失败（可能取消了 UAC 授权，错误码 {}）", ret as usize);
+    if (ret as isize) <= 32 {
+        bail!("提权执行失败（可能取消了 UAC 授权）");
     }
     Ok(())
 }

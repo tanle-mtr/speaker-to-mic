@@ -1,5 +1,6 @@
 # Rust
 /target/
+/driver/target/
 /dist/
 
 # Runtime outputs

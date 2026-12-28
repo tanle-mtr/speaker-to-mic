@@ -17,6 +17,21 @@ use single_instance::{ShowWindowSignal, SingleInstance};
 use std::sync::Arc;
 use std::time::Duration;
 
+fn load_window_icon() -> eframe::egui::IconData {
+    let bytes = include_bytes!("../assets/app-icon-256.png");
+    match image::load_from_memory(bytes) {
+        Ok(img) => {
+            let rgba = img.to_rgba8();
+            eframe::egui::IconData {
+                rgba: rgba.as_raw().clone(),
+                width: rgba.width(),
+                height: rgba.height(),
+            }
+        }
+        Err(_) => eframe::egui::IconData::default(),
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
@@ -59,11 +74,13 @@ fn main() -> Result<()> {
         }
     }
 
+    let icon = load_window_icon();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 620.0])
-            .with_title("SpeakerToMic"),
+            .with_title("SpeakerToMic")
+            .with_icon(icon),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
@@ -101,8 +118,6 @@ fn parse_cli(args: &[String], cfg: &mut Config) -> Result<()> {
                 cfg.process_id = Some(next(&mut i)?.parse()?);
                 cfg.source_mode = config::SourceMode::Process;
             }
-            "--cable" => cfg.cable = next(&mut i)?,
-            "--cable-index" => cfg.cable_index = next(&mut i)?.parse()?,
             "--silence-restart" => cfg.silence_restart = next(&mut i)?.parse()?,
             "--headless" => cfg.headless = true,
             "--no-update-check" => cfg.auto_check_update = false,
@@ -115,20 +130,18 @@ fn parse_cli(args: &[String], cfg: &mut Config) -> Result<()> {
 
 fn print_help() {
     println!(
-        "SpeakerToMic {} — 把 Windows 系统声音经 VB-Cable 转发为虚拟麦克风\n\n\
+        "SpeakerToMic {} — 把 Windows 系统或指定应用的声音经自研 Rust 驱动转发为虚拟麦克风\n\n\
          用法：SpeakerToMic.exe [选项]\n\
            --gain <1.0>              转发音量增益（0.1–3.0）\n\
            --source-mode <模式>      音源模式：system / process / device\n\
            --process <PID>           仅采集指定进程播放的声音（进程级回环）\n\
            --source <设备名>         指定采集的播放设备名（默认跟随系统默认输出）\n\
-           --cable <VB-Audio>        虚拟声卡写入端名称关键字\n\
-           --cable-index <0>         使用第 N 个虚拟声卡写入端（0 起）\n\
            --silence-restart <秒>    静音超过该秒数重启采集流（0=关闭）\n\
            --headless                后台常驻，不显示窗口\n\
            --no-update-check         启动时跳过检查更新\n\
            -h, --help                显示帮助\n\
            -V, --version             显示版本\n\n\
-         图形界面可在「设置」中调整主题、开机自启与后台常驻。",
+         首次使用请在「虚拟麦」页安装本软件自带的自研内核驱动（非第三方虚拟声卡）。",
         env!("CARGO_PKG_VERSION")
     );
 }

@@ -12,7 +12,7 @@ pub enum SourceMode {
     Device,
 }
 
-/// Persisted application settings. Defaults mirror the original headless Python tool.
+/// Persisted application settings. Output always goes to our own kernel microphone driver.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -28,10 +28,6 @@ pub struct Config {
     pub include_child_processes: bool,
     /// Optional playback device name substring for `source_mode == Device`.
     pub source: Option<String>,
-    /// Keyword used to locate the VB-Cable render endpoint.
-    pub cable: String,
-    /// Zero-based index among matched VB-Cable render endpoints (supports multiple cables).
-    pub cable_index: usize,
     /// Restart the capture stream after this many seconds without data (0 = disabled).
     pub silence_restart: f32,
     /// Target buffer depth in milliseconds (about 256 ms by default).
@@ -40,7 +36,7 @@ pub struct Config {
     pub dark_theme: bool,
     /// Launch as a background-only forwarder without opening a window.
     pub headless: bool,
-    /// Enable the Windows named mutex that prevents double writes to VB-Cable.
+    /// Enable the Windows named mutex that prevents double runs.
     pub single_instance: bool,
     /// Request 1 ms timer resolution and raise the capture thread priority.
     pub boost_timing: bool,
@@ -57,8 +53,6 @@ impl Default for Config {
             process_name: None,
             include_child_processes: true,
             source: None,
-            cable: "VB-Audio".into(),
-            cable_index: 0,
             silence_restart: 0.0,
             target_buffer_ms: 256,
             dark_theme: false,

@@ -35,11 +35,13 @@ pub struct SpeakerToMicApp {
     dark: bool,
     notice: Option<String>,
     source_input: String,
-    cable_input: String,
     silence_input: String,
     autostart: bool,
     render_devices: Vec<String>,
-    cable_devices: Vec<String>,
+    own_microphones: Vec<String>,
+    testsign_on: bool,
+    driver_msg: Arc<Mutex<Option<String>>>,
+    driver_busy: Arc<std::sync::atomic::AtomicBool>,
     devices_updated: Instant,
     processes: Vec<ProcessInfo>,
     process_filter: String,
@@ -57,7 +59,8 @@ impl SpeakerToMicApp {
         if render_devices.is_empty() {
             render_devices.push("跟随系统默认输出".into());
         }
-        let cable_devices = virtual_device::list_cables(&cfg.cable);
+        let own_microphones = virtual_device::list_own_microphones();
+        let testsign_on = virtual_device::testsigning_enabled();
         let processes = crate::processes::list_processes();
         let update_info = Arc::new(Mutex::new(None));
 
@@ -77,11 +80,13 @@ impl SpeakerToMicApp {
             dark: cfg.dark_theme,
             notice: None,
             source_input: cfg.source.clone().unwrap_or_default(),
-            cable_input: cfg.cable.clone(),
             silence_input: format!("{}", cfg.silence_restart),
             autostart: autostart::is_enabled(),
             render_devices,
-            cable_devices,
+            own_microphones,
+            testsign_on,
+            driver_msg: Arc::new(Mutex::new(None)),
+            driver_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             devices_updated: Instant::now(),
             processes,
             process_filter: String::new(),
@@ -94,13 +99,13 @@ impl SpeakerToMicApp {
     }
 
     fn refresh_devices(&mut self) {
-        let cfg = self.manager.config();
         let mut render = devices::list_render_devices();
         if render.is_empty() {
             render.push("跟随系统默认输出".into());
         }
         self.render_devices = render;
-        self.cable_devices = virtual_device::list_cables(&cfg.cable);
+        self.own_microphones = virtual_device::list_own_microphones();
+        self.testsign_on = virtual_device::testsigning_enabled();
         self.devices_updated = Instant::now();
     }
 
@@ -225,6 +230,10 @@ impl SpeakerToMicApp {
         ui.add_space(8.0);
         headline(ui, "系统声音 / 指定应用 → 虚拟麦克风", p);
         ui.add_space(10.0);
+        if self.own_microphones.is_empty() {
+            muted(ui, "尚未检测到自研麦克风端点：请到左侧「虚拟麦」页一键安装自研驱动（无需 VB-Cable）", p, 12.5);
+            ui.add_space(8.0);
+        }
 
         let (title, supporting, icon, fill) = match st.state {
             ForwardState::Running => (
@@ -241,13 +250,13 @@ impl SpeakerToMicApp {
             ),
             ForwardState::Waiting => (
                 "正在连接音频设备…".to_string(),
-                "按设备名匹配虚拟麦克风写入端".into(),
+                "按设备名匹配回环并喂入自研麦克风".into(),
                 Icon::Refresh,
                 p.surface_container_low,
             ),
             ForwardState::Error => (
                 "等待设备 / 自动重连中".to_string(),
-                st.last_error.clone().unwrap_or_else(|| "请确认已安装 VB-Cable 虚拟声卡".into()),
+                st.last_error.clone().unwrap_or_else(|| "请在「虚拟麦」页安装自研驱动".into()),
                 Icon::Info,
                 p.error_container,
             ),
@@ -383,22 +392,18 @@ impl SpeakerToMicApp {
             ui.add_space(12.0);
         }
 
-        let cable_preview = if self.cable_devices.is_empty() {
-            format!("{}（未检测到虚拟麦克风）", self.cable_input)
-        } else {
-            self.cable_devices.get(cfg.cable_index).cloned()
-                .unwrap_or_else(|| self.cable_devices[0].clone())
-        };
-        muted(ui, "虚拟麦克风写入端", p, 13.0);
-        if let Some(chosen) = dropdown(ui, p, &cable_preview, &self.cable_devices) {
-            let mut next = self.manager.config();
-            next.cable = self.cable_input.clone();
-            next.cable_index = self.cable_devices.iter().position(|d| d == &chosen).unwrap_or(0);
-            if let Err(e) = self.manager.apply_config(next) {
-                self.notice = Some(format!("{e:#}"));
-            }
-        }
-        muted(ui, "会议软件把对应 CABLE Output 选为麦克风；可安装多个端点", p, 12.0);
+        muted(ui, "输出目标（内置自研 Rust 驱动）", p, 13.0);
+        m3_card(ui, p, p.surface_container_low, false, |ui| {
+            body(ui, "SpeakerToMic 自研虚拟麦克风", p, 16.0);
+            ui.add_space(4.0);
+            let state_txt = if self.own_microphones.is_empty() {
+                "尚未检测到驱动端点，请前往「管理虚拟麦」安装自研驱动".to_string()
+            } else {
+                format!("已就绪：{}", self.own_microphones.join(" / "))
+            };
+            muted(ui, &state_txt, p, 12.5);
+        });
+        muted(ui, "其他会议/直播软件在麦克风列表选择 SpeakerToMic 即可；无需第三方虚拟声卡", p, 12.0);
         ui.add_space(12.0);
 
         muted(ui, "静音重启阈值（秒，0 = 关闭）", p, 13.0);
@@ -408,7 +413,7 @@ impl SpeakerToMicApp {
         muted(ui, "超过阈值未收到采集数据时重启采集流；默认 0", p, 12.0);
         ui.add_space(10.0);
 
-        if m3_switch(ui, "单实例保护（防止双重写入虚拟声卡）", cfg.single_instance, p) {
+        if m3_switch(ui, "单实例保护（防止重复运行）", cfg.single_instance, p) {
             let mut next = self.manager.config();
             next.single_instance = !next.single_instance;
             let _ = self.manager.apply_config(next);
@@ -421,7 +426,6 @@ impl SpeakerToMicApp {
                 let silence: f32 = self.silence_input.trim().parse().unwrap_or(0.0);
                 let mut next = self.manager.config();
                 next.source = Some(self.source_input.trim().to_string()).filter(|s| !s.is_empty());
-                next.cable = self.cable_input.clone();
                 next.silence_restart = silence.max(0.0);
                 match self.manager.apply_config(next) {
                     Ok(()) => self.notice = Some("配置已保存到 config.toml 并重建音频流".into()),
@@ -431,7 +435,6 @@ impl SpeakerToMicApp {
             if m3_button(ui, "恢复默认", Some(Icon::Refresh), ButtonVariant::Outlined, p, ConnectedSide::Middle, Some(160.0)) {
                 let def = Config::default();
                 self.source_input.clear();
-                self.cable_input = def.cable.clone();
                 self.silence_input = "0".into();
                 match self.manager.apply_config(def) {
                     Ok(()) => self.notice = Some("已恢复默认配置".into()),
@@ -535,26 +538,26 @@ impl SpeakerToMicApp {
     }
 
     fn draw_device(&mut self, ui: &mut egui::Ui, p: Palette) {
-        let cfg = self.manager.config();
         ui.add_space(8.0);
-        headline(ui, "创建与管理虚拟麦克风设备", p);
+        headline(ui, "自研 Rust 虚拟麦克风驱动", p);
         ui.add_space(10.0);
         self.refresh_devices();
 
-        let count = self.cable_devices.len();
+        let count = self.own_microphones.len();
+        let test_str = if self.testsign_on { "已开启" } else { "未开启" };
         let (title, supporting, icon, fill) = if count > 0 {
             (
-                format!("已检测到 {count} 个虚拟麦克风端点"),
-                self.cable_devices.join(" · "),
+                format!("自研驱动已就绪（{count} 个麦克风端点）"),
+                format!("{}\n测试签名状态：{}", self.own_microphones.join(" · "), test_str),
                 Icon::Check,
                 p.surface_container_highest,
             )
         } else {
             (
-                "未检测到虚拟麦克风设备".to_string(),
-                "点击下方「一键创建虚拟麦克风设备」安装 VB-Cable 驱动".into(),
+                "自研虚拟麦克风尚未安装 / 未加载".to_string(),
+                format!("点击下方按钮安装我们自己的 Rust 驱动 · 当前测试签名：{}", test_str),
                 Icon::Info,
-                p.error_container,
+                p.surface_container_low,
             )
         };
         m3_card(ui, p, fill, false, |ui| {
@@ -562,58 +565,80 @@ impl SpeakerToMicApp {
                 let (ir, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::hover());
                 draw_icon(ui.painter(), ir, icon, p.primary);
                 ui.vertical(|ui| {
-                    body(ui, &title, p, 18.0);
+                    body(ui, &title, p, 17.5);
                     ui.add_space(4.0);
-                    muted(ui, &supporting, p, 13.0);
+                    muted(ui, &supporting, p, 12.5);
                 });
             });
         });
-        ui.add_space(14.0);
+        ui.add_space(12.0);
 
-        if m3_button(ui, "一键创建虚拟麦克风设备", Some(Icon::Mic), ButtonVariant::Filled, p, ConnectedSide::None, Some(380.0)) {
-            self.notice = Some("正在下载 VB-Cable 官方驱动包并启动安装…".into());
-            let _ = cfg;
-            std::thread::spawn(|| match virtual_device::create_virtual_microphone(None) {
-                Ok(msg) => log::log_line(msg),
-                Err(err) => log::log_line(format!("创建虚拟麦克风失败：{err:#}")),
+        let busy = self.driver_busy.load(std::sync::atomic::Ordering::SeqCst);
+        let label = if busy { "正在安装自研驱动…（请确认 UAC 弹窗）" } else { "一键安装自研驱动" };
+        if m3_button(ui, label, Some(Icon::Mic), ButtonVariant::Filled, p, ConnectedSide::None, Some(420.0)) && !busy {
+            self.driver_busy.store(true, std::sync::atomic::Ordering::SeqCst);
+            let busy_flag = self.driver_busy.clone();
+            let msg_slot = self.driver_msg.clone();
+            std::thread::spawn(move || {
+                let result = virtual_device::install_self_driver(None);
+                let text = match result {
+                    Ok(msg) => format!("{msg}"),
+                    Err(err) => format!("安装自研驱动失败：{err:#}"),
+                };
+                log::log_line(&text);
+                *msg_slot.lock().unwrap() = Some(text);
+                busy_flag.store(false, std::sync::atomic::Ordering::SeqCst);
             });
         }
-        ui.add_space(10.0);
-        if m3_button(ui, "选择本地安装程序", Some(Icon::Folder), ButtonVariant::Outlined, p, ConnectedSide::None, Some(380.0)) {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("安装程序", &["exe"])
-                .pick_file()
-            {
-                self.notice = Some(format!("已选择 {}，正在提权安装…", path.display()));
-                std::thread::spawn(move || match virtual_device::create_virtual_microphone(Some(&path)) {
-                    Ok(msg) => log::log_line(msg),
-                    Err(err) => log::log_line(format!("安装虚拟麦克风失败：{err:#}")),
-                });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if m3_button(ui, "选择本地驱动包(.zip)", Some(Icon::Folder), ButtonVariant::Outlined, p, ConnectedSide::Left, Some(220.0)) && !busy {
+                if let Some(path) = rfd::FileDialog::new().add_filter("驱动包", &["zip"]).pick_file() {
+                    self.driver_busy.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let busy_flag = self.driver_busy.clone();
+                    let msg_slot = self.driver_msg.clone();
+                    std::thread::spawn(move || {
+                        let text = match virtual_device::install_self_driver(Some(&path)) {
+                            Ok(msg) => msg,
+                            Err(err) => format!("安装自研驱动失败：{err:#}"),
+                        };
+                        log::log_line(&text);
+                        *msg_slot.lock().unwrap() = Some(text);
+                        busy_flag.store(false, std::sync::atomic::Ordering::SeqCst);
+                    });
+                }
             }
-        }
+            if m3_button(ui, "刷新状态", Some(Icon::Refresh), ButtonVariant::Tonal, p, ConnectedSide::Right, Some(160.0)) {
+                self.refresh_devices();
+                self.manager.reconnect_now();
+            }
+        });
         ui.add_space(10.0);
-        if m3_button(ui, "刷新设备列表", Some(Icon::Refresh), ButtonVariant::Tonal, p, ConnectedSide::None, Some(380.0)) {
-            self.refresh_devices();
-            self.manager.reconnect_now();
-            self.notice = Some("设备列表已刷新，音频流已重建".into());
+
+        if !self.testsign_on {
+            if m3_button(ui, "开启测试签名并重启电脑", Some(Icon::Refresh), ButtonVariant::Tonal, p, ConnectedSide::None, Some(300.0)) {
+                match virtual_device::enable_testsigning_and_reboot() {
+                    Ok(msg) => *self.driver_msg.lock().unwrap() = Some(msg),
+                    Err(e) => *self.driver_msg.lock().unwrap() = Some(format!("{e:#}")),
+                }
+            }
+            ui.add_space(4.0);
+            muted(ui, "自签内核驱动需要：BIOS 关闭 Secure Boot + 开启测试签名后重启（45 秒倒计时，可运行 shutdown /a 取消）", p, 12.0);
+            ui.add_space(8.0);
         }
-        ui.add_space(14.0);
 
         m3_card(ui, p, p.surface_container_highest, true, |ui| {
-            body(ui, "工作原理", p, 16.0);
+            body(ui, "纯自研说明", p, 15.5);
             ui.add_space(4.0);
-            muted(ui, "Windows 虚拟麦克风由内核虚拟声卡驱动提供；本工具自动完成驱动安装并只做只读回环采集与写入，不修改物理扬声器路径。", p, 13.0);
-            ui.add_space(4.0);
-            muted(ui, "安装后请在会议软件麦克风列表中选择对应的 CABLE Output。", p, 13.0);
+            muted(ui, "本驱动（stmic_driver.sys）由仓库 driver/ 目录中的 Rust 源码在本项目 GitHub Actions 云端编译签名，不安装 VB-Cable 或任何第三方驱动。", p, 12.0);
+            ui.add_space(3.0);
+            muted(ui, "工作原理：内核驱动创建真实捕获端点（麦克风），本程序把采集到的声音通过共享环形缓冲直写进去；会议/直播/游戏选 SpeakerToMic 即可。", p, 12.0);
         });
-        ui.add_space(10.0);
-        if let Some(n) = &self.notice {
-            muted(ui, n, p, 12.5);
-        }
-        let recent = log::lines();
-        if let Some(last) = recent.iter().rev().find(|l| l.contains("虚拟麦克风") || l.contains("VBCABLE")) {
-            ui.add_space(6.0);
-            muted(ui, last, p, 12.0);
+        if let Ok(msg) = self.driver_msg.try_lock() {
+            if let Some(m) = msg.as_ref() {
+                ui.add_space(6.0);
+                muted(ui, m, p, 12.0);
+            }
         }
     }
 

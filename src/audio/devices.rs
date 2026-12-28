@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use wasapi::{AudioClient, Device, DeviceEnumerator, Direction, StreamMode, WaveFormat};
 
 /// Return the system default render (playback) endpoint name.
@@ -11,7 +11,7 @@ pub fn default_output_name() -> Option<String> {
         .ok()
 }
 
-/// All render endpoints, useful for the device pickers in the UI.
+/// All render endpoints, useful for the source device picker.
 pub fn list_render_devices() -> Vec<String> {
     render_devices()
         .into_iter()
@@ -31,14 +31,17 @@ fn render_devices() -> Vec<Device> {
         .collect()
 }
 
-/// All installed VB-Cable render endpoints (CABLE Input, CABLE Input 2, ...),
-/// excluding the CABLE Output capture endpoint.
-pub fn list_cable_devices(keyword: &str) -> Vec<String> {
-    let kw = keyword.to_lowercase();
-    render_devices()
-        .into_iter()
+/// All capture endpoints currently visible to Windows (recording devices).
+pub fn list_capture_devices() -> Vec<String> {
+    let Ok(enumerator) = DeviceEnumerator::new() else {
+        return Vec::new();
+    };
+    let Ok(collection) = enumerator.get_device_collection(Direction::Capture) else {
+        return Vec::new();
+    };
+    (0..collection.get_nbr_devices().unwrap_or(0))
+        .filter_map(|i| collection.get_device_at_index(i).ok())
         .filter_map(|d| d.get_friendlyname().ok())
-        .filter(|n| n.to_lowercase().contains(&kw) && !n.to_lowercase().contains("cable output"))
         .collect()
 }
 
@@ -67,23 +70,6 @@ pub fn find_source_device(source: Option<&str>) -> Result<Device> {
     enumerator
         .get_default_device(Direction::Render)
         .context("找不到系统默认输出设备")
-}
-
-/// Locate the VB-Cable render endpoint by keyword and zero-based index.
-pub fn find_cable_device(keyword: &str, index: usize) -> Result<Device> {
-    let kw = keyword.to_lowercase();
-    let candidates: Vec<Device> = render_devices()
-        .into_iter()
-        .filter(|d| {
-            d.get_friendlyname()
-                .map(|n| n.to_lowercase().contains(&kw) && !n.to_lowercase().contains("cable output"))
-                .unwrap_or(false)
-        })
-        .collect();
-    if let Some(dev) = candidates.get(index) {
-        return Ok(dev.clone());
-    }
-    bail!("未检测到第 {} 个虚拟声卡写入端（关键字 {keyword}），请先安装 VB-Cable", index + 1)
 }
 
 /// Common float32 stereo format at the shared engine's sample rate.

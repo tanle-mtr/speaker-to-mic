@@ -4,10 +4,10 @@ use crate::resample::linear_resample;
 use crate::single_instance::boost_audio_timing;
 use anyhow::{Context, Result};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use wasapi::{Direction, StreamMode, WaveFormat, initialize_mta};
+use wasapi::{WaveFormat, initialize_mta};
 
 const FRAME_BYTES: usize = 8; // f32 stereo = 2 * 4 bytes
 
@@ -48,8 +48,9 @@ fn source_label(cfg: &Config) -> Result<String> {
     }
 }
 
-/// Run one capture -> jitter buffer -> VB-Cable render session until `stop` is set
-/// or either audio thread hits an unrecoverable error.
+/// Run one capture -> jitter buffer -> self-developed SpeakerToMic kernel driver session.
+/// The kernel driver exposes a real capture endpoint (microphone); our host player feeds it
+/// directly through the driver's shared ring buffer — no third-party virtual cable involved.
 pub fn run_session(
     cfg: &Config,
     live: Arc<Mutex<LiveStats>>,
@@ -57,8 +58,6 @@ pub fn run_session(
 ) -> Result<SessionInfo> {
     initialize_mta().ok();
     let source_label = source_label(cfg)?;
-    let cable = devices::find_cable_device(&cfg.cable, cfg.cable_index)?;
-    let cable_name = cable.get_friendlyname().context("读取虚拟声卡名称失败")?;
     let format = if cfg.source_mode == SourceMode::Process {
         devices::engine_format()?
     } else {
@@ -75,12 +74,14 @@ pub fn run_session(
     let bufq: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
     let last_rx = Arc::new(Mutex::new(Instant::now()));
     let cap_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let ren_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
     let target_frames = ((sample_rate as u64 * cfg.target_buffer_ms as u64) / 1000).max(512) as usize;
-    let chunk_frames = (sample_rate as usize / 48).max(512); // ~1024 frames at 48 kHz
+    let chunk_frames = (sample_rate as usize / 48).max(512);
     let gain = cfg.gain.clamp(0.1, 3.0);
     let silence_restart = cfg.silence_restart.max(0.0);
+
+    let underrun_frames = Arc::new(AtomicU64::new(0));
+    let peak_level = Arc::new(AtomicU32::new(0));
 
     let cap_stop = stop.clone();
     let cap_buf = bufq.clone();
@@ -102,32 +103,122 @@ pub fn run_session(
         })
         .context("启动采集线程失败")?;
 
-    let ren_stop = stop.clone();
-    let ren_buf = bufq.clone();
-    let ren_err_t = ren_err.clone();
-    let ren_live = live.clone();
-    let ren_cfg = cfg.clone();
-    let render_handle = std::thread::Builder::new()
-        .name("stmrender".into())
-        .spawn(move || {
-            if let Err(err) = render_loop(ren_cfg, format, ren_buf, ren_live, chunk_frames, target_frames, &ren_stop) {
-                *ren_err_t.lock().unwrap() = Some(format!("{err:#}"));
-                ren_stop.store(true, Ordering::SeqCst);
-            }
-        })
-        .context("启动写入线程失败")?;
+    // Player callback: runs on an MMCSS real-time thread driven by our kernel driver's clock.
+    // Only try_lock on the queue (never blocks) and fills from pre-allocated scratch (never allocates).
+    let buf_cb = bufq.clone();
+    let under_cb = underrun_frames.clone();
+    let peak_cb = peak_level.clone();
+    let formats = hostmic::FormatRange {
+        min_rate: 16_000,
+        max_rate: 192_000,
+        min_channels: 2,
+        max_channels: 2,
+        sample_types: hostmic::SampleType::Int16.bit(),
+    };
+    let mut scratch = vec![0.0f32; 32768]; // pre-allocated once, never resized inside callback
 
+    let player = hostmic::Player::follow(formats, move |block| {
+        let channels = block.channels().max(1);
+        let out_rate = block.format().rate.max(1) as f32;
+        let in_rate = sample_rate as f32;
+        let want_out_frames = block.frames();
+        let max_src_frames = (scratch.len() / 2).min(want_out_frames * 2 + 64).max(16);
+        let want_src_frames = (((want_out_frames as f32 * in_rate / out_rate).ceil() as usize) + 2)
+            .min(max_src_frames);
+
+        let mut avail = 0usize;
+        if let Ok(mut q) = buf_cb.try_lock() {
+            let take = want_src_frames.min(q.len() / 2).min(scratch.len() / 2);
+            for s in scratch[..take * 2].iter_mut() {
+                *s = q.pop_front().unwrap_or(0.0);
+            }
+            avail = take;
+        }
+
+        let mut pk = 0.0f32;
+        for s in &scratch[..avail * 2] {
+            pk = pk.max(s.abs());
+        }
+        peak_cb.store(pk.to_bits(), Ordering::Relaxed);
+
+        let out = block.samples_mut();
+        for f in 0..want_out_frames {
+            if avail == 0 {
+                out[f * channels..(f + 1) * channels].fill(0.0);
+                continue;
+            }
+            let pos = (f as f32 * in_rate / out_rate).min((avail - 1) as f32);
+            let i0 = pos.floor() as usize;
+            let i1 = (i0 + 1).min(avail - 1);
+            let w = pos - i0 as f32;
+            for c in 0..channels {
+                let ch = if channels == 1 { 0 } else { c.min(1) };
+                out[f * channels + c] = scratch[i0 * 2 + ch] * (1.0 - w) + scratch[i1 * 2 + ch] * w;
+            }
+        }
+        if avail < want_src_frames {
+            under_cb.fetch_add((want_src_frames - avail) as u64, Ordering::Relaxed);
+        }
+    });
+
+    let player = match player {
+        Ok(p) => p,
+        Err(e) => {
+            stop.store(true, Ordering::SeqCst);
+            let _ = capture_handle.join();
+            return Err(anyhow::anyhow!("启动自研虚拟麦克风喂流失败：{e}"));
+        }
+    };
+
+    let mut last_stat = Instant::now();
+    while !stop.load(Ordering::SeqCst) {
+        if let Some(err) = cap_err.lock().unwrap().clone() {
+            let _ = player.stop();
+            stop.store(true, Ordering::SeqCst);
+            let _ = capture_handle.join();
+            return Err(anyhow::anyhow!("采集线程异常：{err}"));
+        }
+        if player.stats().finished {
+            let _ = player.stop();
+            stop.store(true, Ordering::SeqCst);
+            let _ = capture_handle.join();
+            return Err(anyhow::anyhow!("自研麦克风喂流循环意外结束，正在重建"));
+        }
+
+        if last_stat.elapsed() >= Duration::from_millis(250) {
+            last_stat = Instant::now();
+            let st_p = player.stats();
+            let q_len = bufq.lock().unwrap().len() / 2;
+            let mut l = live.lock().unwrap();
+            l.callbacks = st_p.frames_written / (sample_rate.max(1) as u64 / 1000).max(1);
+            l.frames_sum = st_p.frames_written;
+            l.underruns = underrun_frames.load(Ordering::Relaxed);
+            l.max_queue = l.max_queue.max(q_len);
+            l.buffer_ms = q_len as f32 * 1000.0 / sample_rate.max(1) as f32;
+            if st_p.attached {
+                l.level = l.level * 0.5 + f32::from_bits(peak_level.load(Ordering::Relaxed)) * 0.5;
+            } else {
+                l.level = 0.0;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let _ = player.stop();
+    stop.store(true, Ordering::SeqCst);
     let _ = capture_handle.join();
-    let _ = render_handle.join();
     bufq.lock().unwrap().clear();
 
     if let Some(err) = cap_err.lock().unwrap().take() {
         return Err(anyhow::anyhow!("采集线程异常：{err}"));
     }
-    if let Some(err) = ren_err.lock().unwrap().take() {
-        return Err(anyhow::anyhow!("写入线程异常：{err}"));
-    }
-    Ok(SessionInfo { source_label, cable_name, sample_rate: sample_rate as u32, channels })
+
+    Ok(SessionInfo {
+        source_label,
+        cable_name: "SpeakerToMic 自研虚拟麦克风".to_string(),
+        sample_rate,
+        channels,
+    })
 }
 
 fn capture_loop(
@@ -186,13 +277,8 @@ fn capture_loop(
                 let s = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                 samples.push((s * gain).clamp(-1.0, 1.0));
             }
-            let peak = samples.iter().fold(0.0f32, |acc, &v| acc.max(v.abs()));
-            {
-                let mut st = live.lock().unwrap();
-                st.level = st.level * 0.7 + peak * 0.3;
-            }
 
-            // Absorb clock drift between capture and render endpoints (±1.5%).
+            // Absorb clock drift between capture and the kernel microphone clock (±1.5%).
             let q_frames = { bufq.lock().unwrap().len() / 2 };
             let ratio = (1.0 - (q_frames as f32 - target_frames as f32) / target_frames as f32 * 0.4)
                 .clamp(0.985, 1.015);
@@ -205,7 +291,6 @@ fn capture_loop(
                 while q.len() / 2 > max_frames {
                     let drop = (q.len() / 2 - max_frames).min(chunk_frames) * 2;
                     q.drain(..drop);
-                    live.lock().unwrap().dropped_frames += (drop / 2) as u64;
                 }
             }
             *last_rx.lock().unwrap() = Instant::now();
@@ -219,82 +304,6 @@ fn capture_loop(
                 crate::log::log_line(format!("静音 {quiet:.0}s，已重启采集流（保护机制）"));
             }
         }
-    }
-    let _ = client.stop_stream();
-    Ok(())
-}
-
-fn render_loop(
-    cfg: Config,
-    format: WaveFormat,
-    bufq: Arc<Mutex<VecDeque<f32>>>,
-    live: Arc<Mutex<LiveStats>>,
-    chunk_frames: usize,
-    target_frames: usize,
-    stop: &AtomicBool,
-) -> Result<()> {
-    let _ = initialize_mta();
-    let cable = devices::find_cable_device(&cfg.cable, cfg.cable_index)?;
-    let mut client = cable.get_iaudioclient()?;
-    let (default_period, _) = client.get_device_period()?;
-    client.initialize_client(
-        &format,
-        Direction::Render,
-        StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: default_period },
-        None,
-    )?;
-    let event = client.set_get_eventhandle()?;
-    let render = client.get_audiorenderclient()?;
-
-    let wait_start = Instant::now();
-    while bufq.lock().unwrap().len() / 2 < (target_frames * 7) / 10
-        && wait_start.elapsed() < Duration::from_secs(2)
-        && !stop.load(Ordering::SeqCst)
-    {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    client.start_stream()?;
-
-    let mut frame_bytes = Vec::new();
-    while !stop.load(Ordering::SeqCst) {
-        let _ = event.wait_for_event(1000);
-        let avail = client.get_available_space_in_frames()? as usize;
-        if avail == 0 {
-            continue;
-        }
-        let need = avail.min(2048);
-        let need_samples = need * 2;
-        let mut frame = Vec::with_capacity(need_samples);
-        {
-            let mut q = bufq.lock().unwrap();
-            let take = need_samples.min(q.len());
-            for _ in 0..take {
-                frame.push(q.pop_front().unwrap());
-            }
-            if frame.len() < need_samples {
-                frame.resize(need_samples, 0.0);
-                live.lock().unwrap().underruns += 1;
-            }
-            let q_frames = q.len() / 2;
-            let mut st = live.lock().unwrap();
-            st.max_queue = st.max_queue.max(q_frames);
-            st.buffer_ms = q_frames as f32 * 1000.0 / format.get_samplespersec() as f32;
-            let soft_cap = target_frames + 4 * chunk_frames;
-            if q_frames > soft_cap {
-                let drop = (q_frames - soft_cap).min(chunk_frames) * 2;
-                q.drain(..drop);
-                st.dropped_frames += (drop / 2) as u64;
-            }
-        }
-        frame_bytes.clear();
-        frame_bytes.reserve(frame.len() * 4);
-        for s in frame {
-            frame_bytes.extend_from_slice(&s.to_le_bytes());
-        }
-        render.write_to_device(&frame_bytes, None)?;
-        let mut st = live.lock().unwrap();
-        st.callbacks += 1;
-        st.frames_sum += need as u64;
     }
     let _ = client.stop_stream();
     Ok(())
