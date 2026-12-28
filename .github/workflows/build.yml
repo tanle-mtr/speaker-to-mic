@@ -143,10 +143,14 @@ jobs:
           & $sign sign /f $pfxPath /p $env:DRIVER_SIGN_PASSWORD /fd SHA256 "$pkg\stmic_driver.sys"
           if ($LASTEXITCODE -ne 0) { throw "signtool sys failed" }
 
-          $inf2cat = Join-Path $env:WDKBinRoot 'x64\inf2cat.exe'
-          if (-not (Test-Path $inf2cat)) { $inf2cat = Join-Path $env:WDKToolRoot 'x64\inf2cat.exe' }
-          & $inf2cat /driver:"$pkg" /os:10_X64
-          if ($LASTEXITCODE -ne 0) { throw "inf2cat failed" }
+          $inf2cat = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin", $env:WDKContentRoot, $env:WDKBinRoot -Recurse -Filter inf2cat.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -like '*\x64\*' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if ($inf2cat) {
+            & $inf2cat.FullName /driver:"$pkg" /os:10_X64
+            if ($LASTEXITCODE -ne 0) { throw "inf2cat failed" }
+          } else {
+            Write-Host "inf2cat.exe not found; keeping existing .cat from cargo-wdk"
+          }
 
           $cat = Get-ChildItem $pkg -Filter *.cat | Select-Object -First 1
           if (-not $cat) { throw ".cat file not generated" }
