@@ -117,4 +117,4 @@ Enable-ScheduledTask  -TaskName SpeakerToMic
 
 ## 许可证
 
-[MIT](LICENSE)
+[MITNC-1.1](LICENSE)
