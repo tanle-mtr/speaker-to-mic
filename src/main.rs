@@ -44,6 +44,9 @@ fn main() -> Result<()> {
     }
 
     log::init(&app_dir().join("speaker_to_mic.log"));
+    std::panic::set_hook(Box::new(|info| {
+        log::log_line(format!("程序异常：{info}"));
+    }));
     let mut cfg = Config::load();
     if let Err(err) = parse_cli(&args, &mut cfg) {
         eprintln!("参数错误：{err}");
@@ -90,7 +93,10 @@ fn main() -> Result<()> {
         options,
         Box::new(move |_cc| Ok(Box::new(ui::SpeakerToMicApp::new(mgr.clone())) as Box<dyn eframe::App>)),
     )
-    .map_err(|e| anyhow::anyhow!("GUI 启动失败：{e}"))
+    .map_err(|e| {
+        log::log_line(format!("GUI 启动失败：{e}"));
+        anyhow::anyhow!("GUI 启动失败：{e}")
+    })
 }
 
 fn parse_cli(args: &[String], cfg: &mut Config) -> Result<()> {

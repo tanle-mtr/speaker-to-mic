@@ -1,10 +1,9 @@
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, FALSE};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, FALSE};
 use windows_sys::Win32::System::Threading::{
     GetCurrentThread, ReleaseMutex, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 
-const MUTEX_NAME: &str = "Local\\SpeakerToMic_SingleInstance_v2";
-const ERROR_ALREADY_EXISTS: u32 = 183;
+const MUTEX_NAME: &str = "Local\\SpeakerToMic_SingleInstance_v3";
 
 unsafe extern "system" {
     fn CreateMutexW(
@@ -23,8 +22,9 @@ unsafe extern "system" {
     fn timeBeginPeriod(u_period: u32) -> u32;
 }
 
-const SHOW_EVENT_NAME: &str = "Local\\SpeakerToMic_ShowWindow_v2";
+const SHOW_EVENT_NAME: &str = "Local\\SpeakerToMic_ShowWindow_v3";
 const WAIT_OBJECT_0: u32 = 0;
+const WAIT_TIMEOUT: u32 = 258;
 
 /// Windows named mutex; dropping the guard releases the mutex and closes the handle.
 pub struct SingleInstance {
@@ -32,15 +32,20 @@ pub struct SingleInstance {
 }
 
 impl SingleInstance {
-    /// Returns `None` when another instance is already running.
+    /// Returns `None` only when another live instance actually owns the mutex.
+    /// A non-blocking wait is authoritative: `CreateMutexW` does not reset the thread's
+    /// last-error code on success, so checking `GetLastError()` alone can mistake a
+    /// leftover `ERROR_ALREADY_EXISTS` (e.g. from opening the existing log file) for a
+    /// running instance and make the very first window never appear.
     pub fn acquire() -> Option<Self> {
         let name: Vec<u16> = MUTEX_NAME.encode_utf16().chain(std::iter::once(0)).collect();
         let handle = unsafe { CreateMutexW(std::ptr::null(), FALSE, name.as_ptr()) };
         if handle.is_null() {
             return None;
         }
-        let err = unsafe { GetLastError() };
-        if err == ERROR_ALREADY_EXISTS {
+        // WAIT_OBJECT_0: acquired ownership; WAIT_ABANDONED: previous instance crashed,
+        // ownership transferred to us; WAIT_TIMEOUT: a live instance holds it.
+        if unsafe { WaitForSingleObject(handle, 0) } == WAIT_TIMEOUT {
             unsafe { CloseHandle(handle) };
             return None;
         }
