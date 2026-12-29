@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
-pub const DRIVER_ZIP_URL: &str =
-    "https://github.com/tanle-mtr/speaker-to-mic/releases/latest/download/SpeakerToMicDriver-win-x64-testsigned.zip";
+/// The signed driver package is embedded directly into the executable: installation
+/// works completely offline and never depends on GitHub connectivity or TLS setup.
+const EMBEDDED_DRIVER_ZIP: &[u8] = include_bytes!("../assets/stmic_driver.zip");
 
 const DRIVER_INF_NAME: &str = "stmic_driver.inf";
 const DRIVER_CER_NAME: &str = "SpeakerToMicDriver.cer";
@@ -62,8 +63,9 @@ pub fn testsigning_enabled() -> bool {
     status >= 0 && (info.options & 0x02) != 0
 }
 
-/// Download (or use local) SpeakerToMic driver package, then run an elevated script that
-/// imports our test certificate into Root/TrustedPublisher and installs with pnputil.
+/// Extract the built-in (or user-supplied local) SpeakerToMic driver package, then run an
+/// elevated script that imports our test certificate into Root/TrustedPublisher and
+/// installs with pnputil. No network access is required.
 pub fn install_self_driver(local_zip: Option<&Path>) -> Result<String> {
     let dir = prepare_package(local_zip)?;
     let inf = dir.join(DRIVER_INF_NAME);
@@ -85,13 +87,7 @@ fn prepare_package(local_zip: Option<&Path>) -> Result<PathBuf> {
         Some(p) => p.to_path_buf(),
         None => {
             let target = temp.join("driver.zip");
-            let resp = ureq::get(DRIVER_ZIP_URL)
-                .header("User-Agent", "SpeakerToMic-DriverInstaller")
-                .call()
-                .context("下载自研驱动包失败，请检查网络后重试")?;
-            let mut reader = resp.into_body().into_reader();
-            let mut f = std::fs::File::create(&target)?;
-            std::io::copy(&mut reader, &mut f).context("保存自研驱动包失败")?;
+            std::fs::write(&target, EMBEDDED_DRIVER_ZIP).context("释放内置自研驱动包失败")?;
             target
         }
     };
@@ -195,4 +191,22 @@ fn run_elevated(exe: &str, params: &str) -> Result<()> {
         bail!("提权执行失败（可能取消了 UAC 授权）");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn embedded_driver_package_is_complete() {
+        let cursor = std::io::Cursor::new(super::EMBEDDED_DRIVER_ZIP);
+        let mut archive = zip::ZipArchive::new(cursor).expect("内置驱动包不是合法 zip");
+        let names: Vec<String> = (0..archive.len())
+            .map(|i| archive.by_index(i).unwrap().name().to_string())
+            .collect();
+        for ext in [".sys", ".inf", ".cat", ".cer"] {
+            assert!(
+                names.iter().any(|n| n.ends_with(ext)),
+                "内置驱动包缺少 {ext} 文件：{names:?}"
+            );
+        }
+    }
 }

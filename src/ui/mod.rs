@@ -555,7 +555,7 @@ impl SpeakerToMicApp {
         } else {
             (
                 "自研虚拟麦克风尚未安装 / 未加载".to_string(),
-                format!("点击下方按钮安装我们自己的 Rust 驱动 · 当前测试签名：{}", test_str),
+                format!("点击下方按钮安装内置的 Rust 驱动包（无需联网）· 当前测试签名：{}", test_str),
                 Icon::Info,
                 p.surface_container_low,
             )
@@ -574,7 +574,7 @@ impl SpeakerToMicApp {
         ui.add_space(12.0);
 
         let busy = self.driver_busy.load(std::sync::atomic::Ordering::SeqCst);
-        let label = if busy { "正在安装自研驱动…（请确认 UAC 弹窗）" } else { "一键安装自研驱动" };
+        let label = if busy { "正在安装内置自研驱动…（请确认 UAC 弹窗）" } else { "一键安装内置自研驱动" };
         if m3_button(ui, label, Some(Icon::Mic), ButtonVariant::Filled, p, ConnectedSide::None, Some(420.0)) && !busy {
             self.driver_busy.store(true, std::sync::atomic::Ordering::SeqCst);
             let busy_flag = self.driver_busy.clone();
@@ -631,6 +631,8 @@ impl SpeakerToMicApp {
             body(ui, "纯自研说明", p, 15.5);
             ui.add_space(4.0);
             muted(ui, "本驱动（stmic_driver.sys）由仓库 driver/ 目录中的 Rust 源码在本项目 GitHub Actions 云端编译签名，不安装 VB-Cable 或任何第三方驱动。", p, 12.0);
+            ui.add_space(3.0);
+            muted(ui, "已签名的驱动包直接内置于本程序（约 39 KB），一键安装全程离线完成，不依赖网络下载。", p, 12.0);
             ui.add_space(3.0);
             muted(ui, "工作原理：内核驱动创建真实捕获端点（麦克风），本程序把采集到的声音通过共享环形缓冲直写进去；会议/直播/游戏选 SpeakerToMic 即可。", p, 12.0);
         });
