@@ -155,13 +155,16 @@ public static class StMicSetup {
     static extern bool UpdateDriverForPlugAndPlayDevices(IntPtr parent, string hwid, string inf, uint flags, out bool reboot);
     public static string CreateDevnode() {
         Guid media = new Guid("4d36e96c-e325-11ce-bfc1-08002be10318");
+        // DICD_GENERATE_ID requires the root-enumerated device ID WITHOUT the "ROOT\"
+        // prefix and without an instance suffix; SPDRP_HARDWAREID takes the full ID.
+        string rootId = "SpeakerToMic";
         string hwid = @"ROOT\SpeakerToMic";
         IntPtr set = SetupDiCreateDeviceInfoList(ref media, IntPtr.Zero);
         if (set == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "SetupDiCreateDeviceInfoList");
         try {
             SP_DEVINFO_DATA data = new SP_DEVINFO_DATA();
             data.cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVINFO_DATA));
-            if (!SetupDiCreateDeviceInfo(set, hwid, ref media, null, IntPtr.Zero, 0x1, out data))
+            if (!SetupDiCreateDeviceInfo(set, rootId, ref media, null, IntPtr.Zero, 0x1, out data))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "SetupDiCreateDeviceInfo");
             byte[] id = Encoding.Unicode.GetBytes(hwid + "\0\0");
             if (!SetupDiSetDeviceRegistryProperty(set, ref data, 0x1, id, (uint)id.Length))
@@ -190,11 +193,14 @@ try {
   $output += [StMicSetup]::UpdateDriver($inf)
   $devs = @(Get-PnpDevice | Where-Object { $_.InstanceId -like 'ROOT\SPEAKERTOMIC*' })
   $output += ($devs | ForEach-Object { "dev: $($_.Status) $($_.FriendlyName) [$($_.InstanceId)]" })
-  $output | Out-File -FilePath $log -Encoding ascii
+  $output | Out-File -FilePath $log -Encoding utf8
   if ($devs.Count -gt 0) { Set-Content -Path $res -Value 'OK' -Encoding ascii }
   else { Set-Content -Path $res -Value 'NODEV' -Encoding ascii }
 } catch {
-  ($output + ($_ | Out-String)) | Out-File -FilePath $log -Encoding ascii
+  $msg = ($_ | Out-String)
+  $ex = $_.Exception
+  while ($ex) { $msg += "TYPE=$($ex.GetType().Name) NATIVE=$($ex.NativeErrorCode) MSG=$($ex.Message)`r`n"; $ex = $ex.InnerException }
+  ($output + $msg) | Out-File -FilePath $log -Encoding utf8
   Set-Content -Path $res -Value 'ERR' -Encoding ascii
 }
 "#;
