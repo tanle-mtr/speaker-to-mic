@@ -125,20 +125,84 @@ fn run_installer_script(inf: &Path, cer: &Path) -> Result<String> {
     let log_s = log_file.to_string_lossy().replace('\'', "''");
 
     // Pure ASCII PowerShell so Windows PowerShell 5.1 parses it cleanly without BOM issues.
-    let script = format!(
-        "$ErrorActionPreference = 'Continue'\r\n\
-         $res = '{res_s}'\r\n\
-         $log = '{log_s}'\r\n\
-         try {{\r\n\
-           Import-Certificate -FilePath '{cer_s}' -CertStoreLocation Cert:\\LocalMachine\\Root | Out-Null\r\n\
-           Import-Certificate -FilePath '{cer_s}' -CertStoreLocation Cert:\\LocalMachine\\TrustedPublisher | Out-Null\r\n\
-           pnputil.exe /add-driver '{inf_s}' /install *>&1 | Out-File -FilePath $log -Encoding ascii\r\n\
-           if ($LASTEXITCODE -eq 0) {{ Set-Content -Path $res -Value 'OK' -Encoding ascii }} else {{ Set-Content -Path $res -Value \"FAIL:$LASTEXITCODE\" -Encoding ascii }}\r\n\
-         }} catch {{\r\n\
-           ($_ | Out-String) | Out-File -FilePath $log -Encoding ascii\r\n\
-           Set-Content -Path $res -Value 'ERR' -Encoding ascii\r\n\
-         }}\r\n"
-    );
+    // A ROOT-enumerated virtual device needs an explicit devnode (what `devcon install` does);
+    // `pnputil /add-driver` alone only adds the package to the driver store and never creates
+    // the SpeakerToMic microphone. SetupAPI + newdev.dll achieve the same without devcon.exe.
+    const TEMPLATE: &str = r#"$ErrorActionPreference = 'Continue'
+$res = '__RES__'
+$log = '__LOG__'
+$inf = '__INF__'
+$cer = '__CER__'
+$src = @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class StMicSetup {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SP_DEVINFO_DATA { public uint cbSize; public Guid ClassGuid; public uint DevInst; public IntPtr Reserved; }
+    [DllImport("setupapi.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern IntPtr SetupDiCreateDeviceInfoList(ref Guid ClassGuid, IntPtr hwndParent);
+    [DllImport("setupapi.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool SetupDiCreateDeviceInfo(IntPtr set, string name, ref Guid cls, string desc, IntPtr parent, uint flags, out SP_DEVINFO_DATA data);
+    [DllImport("setupapi.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool SetupDiSetDeviceRegistryProperty(IntPtr set, ref SP_DEVINFO_DATA data, uint prop, byte[] buf, uint size);
+    [DllImport("setupapi.dll", SetLastError=true)]
+    static extern bool SetupDiCallClassInstaller(uint func, IntPtr set, ref SP_DEVINFO_DATA data);
+    [DllImport("setupapi.dll", SetLastError=true)]
+    static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+    [DllImport("newdev.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool UpdateDriverForPlugAndPlayDevices(IntPtr parent, string hwid, string inf, uint flags, out bool reboot);
+    public static string CreateDevnode() {
+        Guid media = new Guid("4d36e96c-e325-11ce-bfc1-08002be10318");
+        string hwid = @"ROOT\SpeakerToMic";
+        IntPtr set = SetupDiCreateDeviceInfoList(ref media, IntPtr.Zero);
+        if (set == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "SetupDiCreateDeviceInfoList");
+        try {
+            SP_DEVINFO_DATA data = new SP_DEVINFO_DATA();
+            data.cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVINFO_DATA));
+            if (!SetupDiCreateDeviceInfo(set, hwid, ref media, null, IntPtr.Zero, 0x1, out data))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "SetupDiCreateDeviceInfo");
+            byte[] id = Encoding.Unicode.GetBytes(hwid + "\0\0");
+            if (!SetupDiSetDeviceRegistryProperty(set, ref data, 0x1, id, (uint)id.Length))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "SetupDiSetDeviceRegistryProperty");
+            if (!SetupDiCallClassInstaller(0x12, set, ref data))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "SetupDiCallClassInstaller");
+        } finally { SetupDiDestroyDeviceInfoList(set); }
+        return "ROOT devnode created";
+    }
+    public static string UpdateDriver(string infPath) {
+        bool reboot;
+        if (!UpdateDriverForPlugAndPlayDevices(IntPtr.Zero, @"ROOT\SpeakerToMic", infPath, 0x1, out reboot))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateDriverForPlugAndPlayDevices");
+        return "driver bound" + (reboot ? " (reboot pending)" : "");
+    }
+}
+'@
+$output = @()
+try {
+  Add-Type -TypeDefinition $src -Language CSharp
+  Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+  Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+  $output += "cert: imported"
+  $existing = @(Get-PnpDevice | Where-Object { $_.InstanceId -like 'ROOT\SPEAKERTOMIC*' })
+  if ($existing.Count -eq 0) { $output += [StMicSetup]::CreateDevnode() }
+  $output += [StMicSetup]::UpdateDriver($inf)
+  $devs = @(Get-PnpDevice | Where-Object { $_.InstanceId -like 'ROOT\SPEAKERTOMIC*' })
+  $output += ($devs | ForEach-Object { "dev: $($_.Status) $($_.FriendlyName) [$($_.InstanceId)]" })
+  $output | Out-File -FilePath $log -Encoding ascii
+  if ($devs.Count -gt 0) { Set-Content -Path $res -Value 'OK' -Encoding ascii }
+  else { Set-Content -Path $res -Value 'NODEV' -Encoding ascii }
+} catch {
+  ($output + ($_ | Out-String)) | Out-File -FilePath $log -Encoding ascii
+  Set-Content -Path $res -Value 'ERR' -Encoding ascii
+}
+"#;
+    let script = TEMPLATE
+        .replace("__RES__", &res_s)
+        .replace("__LOG__", &log_s)
+        .replace("__INF__", &inf_s)
+        .replace("__CER__", &cer_s);
     std::fs::write(&script_file, script)?;
 
     let params = format!(
