@@ -169,7 +169,8 @@ public static class StMicSetup {
             byte[] id = Encoding.Unicode.GetBytes(hwid + "\0\0");
             if (!SetupDiSetDeviceRegistryProperty(set, ref data, 0x1, id, (uint)id.Length))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "SetupDiSetDeviceRegistryProperty");
-            if (!SetupDiCallClassInstaller(0x12, set, ref data))
+            // DIF_REGISTERDEVICE = 0x19 (0x12 is DIF_PROPERTYCHANGE, which needs different params).
+            if (!SetupDiCallClassInstaller(0x19, set, ref data))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "SetupDiCallClassInstaller");
         } finally { SetupDiDestroyDeviceInfoList(set); }
         return "ROOT devnode created";

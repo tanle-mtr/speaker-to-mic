@@ -3049,7 +3049,7 @@ dependencies = [
 
 [[package]]
 name = "speaker-to-mic"
-version = "3.0.5"
+version = "3.0.6"
 dependencies = [
  "anyhow",
  "chrono",
