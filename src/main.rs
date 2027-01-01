@@ -42,6 +42,22 @@ fn main() -> Result<()> {
         println!("SpeakerToMic {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    if args.iter().any(|a| a == "--install-driver") {
+        log::init(&app_dir().join("speaker_to_mic.log"));
+        return match virtual_device::install_self_driver(None) {
+            Ok(msg) => {
+                println!("{msg}");
+                log::log_line(&msg);
+                Ok(())
+            }
+            Err(err) => {
+                let msg = format!("安装自研驱动失败：{err:#}");
+                eprintln!("{msg}");
+                log::log_line(&msg);
+                Err(err)
+            }
+        };
+    }
 
     log::init(&app_dir().join("speaker_to_mic.log"));
     std::panic::set_hook(Box::new(|info| {
@@ -144,6 +160,7 @@ fn print_help() {
            --source <设备名>         指定采集的播放设备名（默认跟随系统默认输出）\n\
            --silence-restart <秒>    静音超过该秒数重启采集流（0=关闭）\n\
            --headless                后台常驻，不显示窗口\n\
+           --install-driver          安装程序内置的自研虚拟麦克风驱动（会请求管理员权限）\n\
            --no-update-check         启动时跳过检查更新\n\
            -h, --help                显示帮助\n\
            -V, --version             显示版本\n\n\
